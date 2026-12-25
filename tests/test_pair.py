@@ -90,36 +90,68 @@ def test_fog_boundary_is_not_horizon(fog, visible):
 
 
 def test_wave_crest_is_not_horizon():
-    """Полностью закрытый кадр: гребень волны собирает половину столбцов, но поперёк кадра он размыт."""
+    """Горизонт не виден: гребень волны собирает половину столбцов, но поперёк кадра он размыт."""
     img = render_scene(FW, FH, FK, supersample=2, noise_seed=999, wave_gain=3, fog=1.2)
     assert not detect_horizon(to_gray(img), FK[0, 2]).valid
 
 
-def test_single_frame_without_reference():
-    """Без эталона горизонт приводится к c_y. Детектор смещён на величину до ~1 px (п. 1.3 TASK.md)."""
-    res = normalize_pair(None, _scene(*TRUE), FK)
-    assert res.status == "ok"
-    assert np.degrees(res.phi) == pytest.approx(TRUE[0], abs=0.05)
-    assert np.degrees(res.theta) == pytest.approx(TRUE[1], abs=np.degrees(1.0 / FK[1, 1]))
-    assert "zncc_after" not in res.metrics
+# --- пять тестов последней версии прототипа: работа без эталона и без видимого горизонта ---
+
+@pytest.fixture(scope="module")
+def fog_pair():
+    """Дымка 1.5: на истинной линии горизонта перепад яркости равен нулю."""
+    f1 = render_scene(W, H, K, 0.0, 0.0, noise_seed=1, noise_sigma=3, fog=1.5)
+    f2 = render_scene(W, H, K, *np.radians(TRUE), noise_seed=2, noise_sigma=3, fog=1.5)
+    return f1, f2
 
 
-def test_single_frame_in_fog_is_failed():
-    res = normalize_pair(None, _scene(*TRUE, fog=1.0), FK)
+def test_fog_hides_true_horizon():
+    """Условие остальных тестов: горизонта в дымке действительно не видно, а в ясном кадре он есть."""
+    def step(fog):
+        g = to_gray(render_scene(W, H, K, noise_sigma=0, fog=fog, boats=[])).astype(float).mean(axis=1)
+        return abs(g[H // 2 - 3] - g[H // 2 + 3])
+    assert step(1.5) < 0.01 and step(0.0) > 40
+
+
+def test_single_frame_without_reference(pair):
+    """Без эталона нормаль абсолютная: горизонт на строке c_y, углы находятся по горизонту.
+
+    Смещение детектора (до ~1 px, п. 1.3 TASK.md) здесь не вычитается, поэтому допуск шире.
+    """
+    _, f2 = pair
+    res = normalize_pair(None, f2, K)
+    err = compare_with_truth(res, *TRUE)
+    assert res.status == "ok" and "zncc_after" not in res.metrics
+    assert abs(err["roll_error_deg"]) < 0.05 and abs(err["pitch_error_deg"]) < 0.1
+
+
+def test_fog_edge_is_not_accepted_as_horizon(fog_pair):
+    """Граница густой дымки — пологий перепад, в стробе она не должна сойти за горизонт."""
+    _, f2 = fog_pair
+    norm, mask = normalize_frame(f2, homography(*np.radians(TRUE), K))
+    for strobe in [None, (K[1, 2] - 13, K[1, 2] + 13)]:
+        assert not detect_horizon(to_gray(norm), K[0, 2], strobe, mask).valid
+
+
+def test_fog_single_frame_with_ahrs_keeps_ahrs(fog_pair):
+    _, f2 = fog_pair
+    res = normalize_pair(None, f2, K, (TRUE[0] + 0.3, TRUE[1] - 0.3))
+    assert res.status == "ahrs_only"
+    assert np.degrees([res.phi, res.theta]) == pytest.approx([TRUE[0] + 0.3, TRUE[1] - 0.3])
+
+
+def test_fog_single_frame_without_ahrs_fails_explicitly(fog_pair):
+    _, f2 = fog_pair
+    res = normalize_pair(None, f2, K)
     assert res.status == "failed" and res.reason
     assert res.normalized is None and res.H is None
 
 
-def test_single_frame_in_fog_with_ahrs_is_ahrs_only():
-    res = normalize_pair(None, _scene(*TRUE, fog=1.0), FK, (8.3, 2.7))
-    assert res.status == "ahrs_only"
-    assert np.degrees([res.phi, res.theta]) == pytest.approx([8.3, 2.7])
-
-
-def test_blind_reference_uses_ecc_first():
+def test_fog_pair_uses_ecc(fog_pair):
     """На эталоне горизонта нет — на кадре 2 его первым не берут, работает ECC."""
-    res = normalize_pair(_scene(fog=1.0), _scene(3.0, 1.0, fog=1.0, noise_seed=2), FK)
-    assert not res.ref_horizon.valid
-    assert res.log[0].method == "ecc" and res.first_horizon is None
-    err = compare_with_truth(res, 3.0, 1.0)
-    assert abs(err["roll_error_deg"]) < 0.1 and abs(err["pitch_error_deg"]) < 0.1
+    f1, f2 = fog_pair
+    res = normalize_pair(f1, f2, K)
+    err = compare_with_truth(res, *TRUE)
+    assert not res.ref_horizon.valid and res.first_horizon is None
+    assert res.status == "ok" and all(it.method == "ecc" for it in res.log)
+    assert abs(err["roll_error_deg"]) < 0.08 and abs(err["pitch_error_deg"]) < 0.05

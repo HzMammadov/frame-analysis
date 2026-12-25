@@ -39,7 +39,7 @@ class SequenceSpec:
     ahrs_noise_deg: float = 0.02
     # дымка: отрезок [начало, конец), с; в начале густеет, в конце редеет за fog_ramp_s
     fog_interval: tuple[float, float] | None = None
-    fog_level: float = 1.2
+    fog_level: float = 1.5               # горизонт закрыт полностью
     fog_ramp_s: float = 1.0
     base_fog: float = 0.0
     noise_sigma: float = 2.0

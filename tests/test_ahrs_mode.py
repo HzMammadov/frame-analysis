@@ -93,7 +93,7 @@ def _check_fog(spec, res):
     before = res[lost[0].index - 1]
     assert all(np.array_equal(r.bias, before.bias) for r in lost)
     assert all(r.status in ("ecc", "ahrs_only") for r in lost)
-    assert all(r.status != "horizon" for r in res if spec.fog_at(r.t) >= 1.18)
+    assert all(r.status != "horizon" for r in res if spec.fog_at(r.t) >= 1.2)
     return before
 
 

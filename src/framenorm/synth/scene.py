@@ -65,7 +65,7 @@ def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta
 
     seed — зерно сцены (облака, волны), noise_seed — зерно шума матрицы.
     fog — дымка у горизонта: 0 — ясно, при 1 контраст «небо — море» падает в несколько раз,
-    при 1.18 и больше горизонт закрыт полностью. wave_t — время, с: волны бегут.
+    при 1.5 и больше горизонт закрыт полностью. wave_t — время, с: волны бегут.
     wave_gain — контраст волн; при 1 они слабее, чем на реальных кадрах, в 3–5 раз.
     """
     boats = DEFAULT_BOATS if boats is None else boats
@@ -132,7 +132,7 @@ def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta
         img[cabin] = (225, 228, 230)
 
     # --- дымка у горизонта ---
-    haze = np.exp(-np.abs(elev) / (0.012 + 0.06 * fog))[..., None] * min(0.35 + 0.55 * fog, 1.0)
+    haze = np.clip(np.exp(-np.abs(elev) / (0.012 + 0.06 * fog)) * (0.35 + 0.55 * fog), 0.0, 1.0)[..., None]
     img = img * (1 - haze) + np.array([210, 205, 195], np.float32) * haze
 
     if ss > 1:

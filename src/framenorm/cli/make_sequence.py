@@ -30,7 +30,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ahrs-noise", type=float, default=s.ahrs_noise_deg, help="СКО белого шума AHRS, градусы")
     ap.add_argument("--ahrs-drift", type=float, default=s.drift_deg_per_s, help="дрейф AHRS, градусов в секунду")
     ap.add_argument("--fog", type=float, nargs=2, metavar=("НАЧАЛО", "КОНЕЦ"), help="отрезок густой дымки, с")
-    ap.add_argument("--fog-level", type=float, default=s.fog_level, help="густота дымки; от 1.18 горизонт закрыт")
+    ap.add_argument("--fog-level", type=float, default=s.fog_level, help="густота дымки; от 1.5 горизонт закрыт полностью")
     ap.add_argument("--fog-ramp", type=float, default=s.fog_ramp_s, help="за сколько секунд дымка густеет и редеет")
     ap.add_argument("--noise", type=float, default=s.noise_sigma, help="СКО шума матрицы, уровни яркости")
     ap.add_argument("--supersample", type=int, default=s.supersample, help="сглаживание; 2 — качественнее и медленнее")
