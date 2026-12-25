@@ -7,6 +7,7 @@ from seqtools import BASE, FRAME_TOL, MEAN_TOL, config, errors_deg, frames, orde
 
 from framenorm.inputs.estimator import ImageEstimator, NoReferenceHorizonError
 from framenorm.synth.scene import render_scene
+from framenorm.synth.sequence import true_angles_deg
 
 
 def run(spec, limit_s=10.0, reference=None, pick=slice(None), **image_only):
@@ -66,6 +67,16 @@ def test_short_fog_is_bridged_by_ecc():
 def test_first_frame_in_fog_waits_for_horizon():
     res = run(replace(BASE, duration_s=2.0, fog_interval=(-5.0, 1.0)))
     assert order(res) == ["failed", "horizon"]
+
+
+def test_sudden_jump_is_found_in_the_same_frame():
+    """Рывок на 7° за 0.1 с: горизонт вне строба, ECC не помогает, но на кадре он виден."""
+    fr = frames(BASE)
+    est = ImageEstimator(BASE.K, config(BASE))
+    est.process(fr[0])
+    r = est.process(replace(fr[10], t=0.1))
+    assert r.status == "horizon"
+    assert np.abs(np.degrees(r.angles) - np.array(true_angles_deg(BASE, 1.0))).max() < FRAME_TOL
 
 
 def test_sparse_frames_use_full_search():

@@ -206,6 +206,11 @@ class ImageEstimator:
         return self._iterate(image, start, lambda nf, k: refine_by_horizon(
             nf, self.v0, self.gamma0, self.K, None if full and k == 0 else self.delta_z, self.cfg.horizon))
 
+    def _search_everywhere(self, image, start, failed: Correction):
+        """Повтор поиска по всему кадру. При неудаче остаётся причина первого отказа."""
+        nf, m = self._by_horizon(image, start, True)
+        return (nf, m) if nf is not None else (None, failed)
+
     def _by_ecc(self, image, start):
         step = np.arctan(self.delta_z / self.K[1, 1])
         return self._iterate(image, start, lambda nf, k: refine_by_ecc(
@@ -218,8 +223,8 @@ class ImageEstimator:
         nf, m = self._by_horizon(frame.image, start, full)
         if nf is None and in_reserve and not full:
             # цепочка ECC могла уйти дальше строба, тогда вернувшийся горизонт виден только по всему кадру
-            nf, wide = self._by_horizon(frame.image, start, True)
-            m = wide if nf is not None else m
+            nf, m = self._search_everywhere(frame.image, start, m)
+            full = True
         res.set_measurement(m)
         if nf is not None:
             res.status, self._t_horizon = HORIZON, frame.t
@@ -237,6 +242,12 @@ class ImageEstimator:
                     res.status = ECC
                 else:
                     res.reason += f"; {e.reason}"
+            if nf is None and not full:
+                # прежде чем объявить failed: резкий рывок мог вывести видимый горизонт из строба
+                nf, m = self._search_everywhere(frame.image, start, m)
+                if nf is not None:
+                    res.set_measurement(m)
+                    res.status, res.reason, self._t_horizon = HORIZON, "", frame.t
         if nf is None:
             self._lose()
             return res
