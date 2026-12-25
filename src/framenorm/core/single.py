@@ -16,6 +16,8 @@ from .warp import normalize_frame
 
 ECC_FINE_WIDTH = 960      # ширина кадра на самом точном масштабе ECC, px
 ECC_MASK_MARGIN = 4       # сужение маски на каждом масштабе, px
+ECC_MAX_ITER = 30         # соседние кадры почти совмещены; больше итераций точность не улучшает
+ECC_EPS = 1e-5
 
 
 @dataclass
@@ -74,7 +76,8 @@ def refine_by_ecc(frame: NormalizedFrame, template: NormalizedFrame, K: np.ndarr
     # у 640 px ≈ 0.006°, а в цепочке она накапливается. Кадр 1920 px даёт масштабы 1/8, 1/4, 1/2.
     fine = min(1.0, ECC_FINE_WIDTH / frame.image.shape[1])
     e = ecc_euclidean(to_gray(template.image), to_gray(frame.image), common,
-                      scales=(fine / 4, fine / 2, fine), mask_margin=ECC_MASK_MARGIN)
+                      scales=(fine / 4, fine / 2, fine), max_iter=ECC_MAX_ITER, eps=ECC_EPS,
+                      mask_margin=ECC_MASK_MARGIN)
     if not e.ok:
         return Correction("ecc", False, reason=e.reason)
     d_phi, d_theta, _, _ = corrections_from_ecc(e.warp, K)

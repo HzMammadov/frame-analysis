@@ -20,7 +20,6 @@ def save_figure(path, fig) -> None:
     buf = io.BytesIO()
     fig.savefig(buf, format=Path(path).suffix.lstrip(".") or "png")
     Path(path).write_bytes(buf.getvalue())
-    plt.close(fig)
 
 
 def _rgb(img):
@@ -84,3 +83,4 @@ def save_comparison(path, frame1: np.ndarray | None, frame2: np.ndarray, res: Pa
         a.axis("off")
     fig.tight_layout()
     save_figure(path, fig)
+    plt.close(fig)

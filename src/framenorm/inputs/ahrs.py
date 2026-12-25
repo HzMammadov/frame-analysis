@@ -70,7 +70,8 @@ class ArrayAhrsSource:
                           float((1 - w) * self.theta[i - 1] + w * self.theta[i]))
 
 
-def _read_columns(path) -> dict[str, np.ndarray]:
+def read_columns(path, extra: tuple[str, ...] = ()) -> dict[str, np.ndarray]:
+    """Столбцы t, roll, pitch и те из необязательных (OPTIONAL и extra), что есть в файле."""
     p = Path(path)
     if not p.is_file():
         raise AhrsError(f"файл AHRS не найден: {p}")
@@ -81,7 +82,7 @@ def _read_columns(path) -> dict[str, np.ndarray]:
         missing = [n for n in REQUIRED if n not in names]
         if missing:
             raise AhrsError(f"{p}: нет столбцов {', '.join(missing)}; есть {', '.join(names)}")
-        cols = {n: [] for n in REQUIRED + tuple(n for n in OPTIONAL if n in names)}
+        cols = {n: [] for n in REQUIRED + tuple(n for n in OPTIONAL + extra if n in names)}
         for row in reader:
             try:
                 values = {n: float(row[n]) if (row[n] or "").strip() else float("nan") for n in cols}
@@ -105,7 +106,7 @@ class CsvAhrsSource(ArrayAhrsSource):
 
     def __init__(self, path, cfg: AhrsConfig | None = None):
         cfg = cfg or AhrsConfig()
-        cols = _read_columns(path)
+        cols = read_columns(path)
         roll, pitch = cols["roll"], cols["pitch"]
         if cfg.swap_roll_pitch:
             roll, pitch = pitch, roll
