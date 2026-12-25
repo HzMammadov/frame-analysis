@@ -12,6 +12,7 @@ ImageEstimator  AHRS нет: углы даёт само изображение.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -76,9 +77,14 @@ class AhrsEstimator:
     Горизонт ищется в стробе Δ_z + 3√P + |c|. Если смещение AHRS ушло дальше, строб его не догонит:
     √P растёт как корень из времени, а уход бывает линейным. Поэтому после recapture.after_s
     без горизонта он дополнительно ищется по всему кадру, см. _recapture.
+
+    measure(кадр) = False — на этом кадре изображение не используется: кадр строится по прогнозу, состояние
+    не меняется. Так откладываются кадры для проверки, а measure = False для всех даёт чистый AHRS.
     """
 
-    def __init__(self, K: np.ndarray, cfg: Config, source: AhrsSource, src_mask: np.ndarray | None = None):
+    def __init__(self, K: np.ndarray, cfg: Config, source: AhrsSource, src_mask: np.ndarray | None = None,
+                 measure: Callable[[Frame], bool] | None = None):
+        self._measure = measure or (lambda frame: True)
         self.K, self.cfg, self.source, self.src_mask = K, cfg, source, src_mask
         self.R_bc = cfg.camera.mount()
         self.v0, self.gamma0 = cfg.camera.v0(K), 0.0      # нормаль задаёт AHRS, эталон не нужен
@@ -172,6 +178,9 @@ class AhrsEstimator:
         res.angles = res.ahrs + a
         res.jump, self._pending_jump = self._pending_jump, np.zeros(2)
         nf = res.frame = normalize_by_angles(frame.image, *res.angles, self.K, self.src_mask, self.R_bc)
+        if not self._measure(frame):
+            res.status, res.reason = AHRS_ONLY, "измерение по изображению на этом кадре отключено"
+            return res
 
         hz = refine_by_horizon(nf, self.v0, self.gamma0, self.K, self._strobe(nf.image.shape[1]), self.cfg.horizon)
         captured, note = None, ""

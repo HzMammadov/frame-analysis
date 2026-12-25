@@ -35,7 +35,7 @@ def journal_row(r: FrameResult) -> dict:
     return row
 
 
-def _cell(x):
+def csv_cell(x):
     if isinstance(x, float):
         return "" if np.isnan(x) else f"{x:.6f}"
     return x
@@ -72,7 +72,7 @@ class SequenceWriter:
     def add(self, r: FrameResult, size: tuple[int, int]) -> None:
         row = journal_row(r)
         self.rows.append(row)
-        self._csv.writerow({k: _cell(v) for k, v in row.items()})
+        self._csv.writerow({k: csv_cell(v) for k, v in row.items()})
         stem = f"{r.index:06d}_{Path(r.name).stem}"
         if r.frame is not None:
             if self._video_path is None:

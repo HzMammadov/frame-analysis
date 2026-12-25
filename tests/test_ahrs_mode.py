@@ -278,3 +278,18 @@ def test_added_mount_angles_are_worse_than_rotation():
     seen = lambda rs: np.ptp([(r.v_u - TILTED.K[1, 2]) / TILTED.K[1, 1] for r in rs[10:] if r.status == "horizon"])
     known, _ = run(TILTED)
     assert np.degrees(seen(added)) > 0.8 > 4 * np.degrees(seen(known))
+
+
+# --- кадры, отложенные для проверки ---
+
+def test_frames_without_measurement():
+    """measure = False: на отложенных кадрах b̂ не меняется, а совсем без измерений угол равен φ_AHRS."""
+    fr, cfg = frames(BASE)[:20], config(BASE)
+    odd = AhrsEstimator(BASE.K, cfg, ahrs_source(BASE), measure=lambda f: f.index % 2 == 0)
+    results = [odd.process(f) for f in fr]
+    assert [r.status for r in results] == ["horizon", "ahrs_only"] * 10
+    assert all(np.array_equal(a.bias, b.bias) for a, b in zip(results[::2], results[1::2]))
+    assert np.abs(errors_deg(BASE, results)[10:].mean(axis=0)).max() < MEAN_TOL
+    never = AhrsEstimator(BASE.K, cfg, ahrs_source(BASE), measure=lambda f: False)
+    results = [never.process(f) for f in fr]
+    assert all(np.array_equal(r.angles, r.ahrs) and r.status == "ahrs_only" and not r.bias.any() for r in results)

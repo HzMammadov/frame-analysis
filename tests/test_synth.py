@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 
 from framenorm.core.geometry import camera_matrix
-from framenorm.inputs.ahrs import CsvAhrsSource
+from framenorm.inputs.ahrs import CsvAhrsSource, read_columns
 from framenorm.inputs.frames import ImageFolderSource
 from framenorm.synth.scene import render_scene
-from framenorm.synth.sequence import (SequenceSpec, SyntheticSource, ahrs_series_deg, true_angles_deg, true_bias_deg,
+from framenorm.synth.sequence import (SequenceSpec, SyntheticSource, ahrs_series_deg, true_angles_deg, true_bias_deg, write_dataset_files,
                                       write_sequence)
 
 SMALL = SequenceSpec(width=160, height=90, duration_s=1.0, fps=10)
@@ -59,3 +59,13 @@ def test_written_sequence_is_readable(tmp_path):
     assert all(np.array_equal(a.image, b.image) and abs(a.t - b.t) < 1e-6 for a, b in zip(saved, direct))
     ahrs = CsvAhrsSource(out / "ahrs.csv")
     assert all(ahrs.sample(f.t).valid for f in saved)
+
+
+def test_bias_jump_is_written_to_truth(tmp_path):
+    """Скачок смещения попадает и в показания AHRS, и в truth.csv."""
+    spec = replace(SMALL, bias_pitch_deg=0.3, bias_jump_s=0.5, bias_jump_deg=(0.0, -0.15), drift_deg_per_s=0.0, ahrs_noise_deg=0.0)
+    write_dataset_files(spec, tmp_path)
+    truth, ahrs = read_columns(tmp_path / "truth.csv", ("bias_pitch",)), read_columns(tmp_path / "ahrs.csv")
+    assert truth["bias_pitch"].round(6).tolist() == [0.3] * 5 + [0.15] * 5
+    error = np.interp(truth["t"], ahrs["t"], ahrs["pitch"]) - truth["pitch"]
+    assert np.allclose(error, truth["bias_pitch"], atol=2e-3)
