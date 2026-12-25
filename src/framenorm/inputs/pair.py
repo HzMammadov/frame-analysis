@@ -120,15 +120,6 @@ def _evaluate(g1, g2_raw, g2_norm, mask, mask2, final: HorizonResult | None,
     return out
 
 
-def _normalize(frame2: np.ndarray, H: np.ndarray, mask2: np.ndarray | None):
-    norm, mask = normalize_frame(frame2, H)
-    if mask2 is not None:
-        m2 = cv2.warpPerspective(mask2, H, (mask.shape[1], mask.shape[0]), flags=cv2.INTER_NEAREST)
-        mask = np.where(m2 > 0, mask, 0).astype(np.uint8)
-        norm[mask == 0] = 0
-    return norm, mask
-
-
 def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
                    ahrs_deg: tuple[float, float] | None = None,
                    params: PipelineParams | None = None,
@@ -176,7 +167,7 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
     detail = ""
 
     for k in range(1, p.max_iter + 1):
-        norm, mask = _normalize(frame2, homography(phi, theta, K), mask2)
+        norm, mask = normalize_frame(frame2, homography(phi, theta, K), src_mask=mask2)
         g2 = to_gray(norm)
         details: list[str] = []
 
@@ -243,7 +234,7 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
                           None, log, {}, "failed", detail)
 
     H = homography(phi, theta, K)
-    norm, mask = _normalize(frame2, H, mask2)
+    norm, mask = normalize_frame(frame2, H, src_mask=mask2)
     g2n = to_gray(norm)
     final_hz = detect_horizon(g2n, cx, (v0 - band, v0 + band), mask, p.horizon) if p.use_horizon else None
     metrics = _evaluate(g1, g2_raw, g2n, mask, mask2, final_hz, v0, gamma0, cx, w)
