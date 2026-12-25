@@ -65,6 +65,16 @@ def test_short_fog_is_bridged_by_ecc():
     assert np.abs(errors_deg(spec, back)).max() < FRAME_TOL
 
 
+def test_roll_only_ecc_holds_pitch():
+    """ecc_axes_image = roll: дифферент держится на последнем, найденном по горизонту, крен идёт за качкой."""
+    spec = replace(BASE, duration_s=4.0, fog_interval=(1.5, 9.0))
+    res = run(spec, reserve={"ecc_axes_image": "roll"})
+    assert order(res) == ["horizon", "ecc"]
+    lost = [r for r in res if r.status == "ecc"]
+    assert all(r.angles[1] == res[lost[0].index - 1].angles[1] for r in lost)
+    assert np.abs(errors_deg(spec, lost)[:, 0]).max() < 0.5
+
+
 def test_first_frame_in_fog_waits_for_horizon():
     res = run(replace(BASE, duration_s=2.0, fog_interval=(-5.0, 1.0)))
     assert order(res) == ["failed", "horizon"]

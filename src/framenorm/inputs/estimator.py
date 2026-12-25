@@ -33,6 +33,11 @@ class NoReferenceHorizonError(ValueError):
     """На эталонном кадре нет горизонта."""
 
 
+def _axes_mask(ecc_axes: str) -> np.ndarray:
+    """Множители поправок ECC (крен, дифферент): 1 — применяется, 0 — нет."""
+    return np.array([1.0, 1.0 if ecc_axes == "both" else 0.0])
+
+
 def _nan2() -> np.ndarray:
     return np.full(2, NAN)
 
@@ -79,6 +84,7 @@ class AhrsEstimator:
         q, p0 = f.q_deg2_per_s * np.radians(1) ** 2, np.radians(f.p0_deg) ** 2
         self.filters = [BiasFilter(q, np.radians(s) ** 2, p0) for s in (f.sigma_phi_deg, f.sigma_theta_deg)]
         self._c = np.zeros(2)                             # резерв ECC
+        self._axes = _axes_mask(cfg.reserve.ecc_axes_ahrs)
         self._pending_jump = np.zeros(2)
         self._armed = False                               # резерв разрешён: горизонт был и цепочка цела
         self._why_off = "горизонта ещё не было"
@@ -183,7 +189,7 @@ class AhrsEstimator:
             res.set_measurement(e)
             if e.valid:
                 # ECC сравнил кадры, построенные с разными поправками a; разность известна точно
-                self._c = self._c + (e.d_phi, e.d_theta) + (a - self._prev_a)
+                self._c = self._c + self._axes * ((e.d_phi, e.d_theta) + (a - self._prev_a))
                 res.status, res.reason = ECC, hz.reason + note
             else:
                 self._disarm(f"сбой ECC: {e.reason}")
@@ -204,6 +210,7 @@ class ImageEstimator:
                  src_mask: np.ndarray | None = None):
         self.K, self.cfg, self.src_mask = K, cfg, src_mask
         self.delta_z = cfg.horizon.delta_z(K)
+        self._axes = _axes_mask(cfg.reserve.ecc_axes_image)
         if reference is None:
             self.v0, self.gamma0 = cfg.camera.v0(K), 0.0
         else:
@@ -260,9 +267,16 @@ class ImageEstimator:
         return (nf, m) if nf is not None else (None, failed)
 
     def _by_ecc(self, image, start):
+        """Совмещение с прошлым кадром. При ecc_axes_image = roll дифферент держится таким, как на прошлом кадре."""
         step = np.arctan(self.delta_z / self.K[1, 1])
-        return self._iterate(image, start, lambda nf, k: refine_by_ecc(
-            nf, self._prev, self.K, self.cfg.reserve.min_cc, step))
+        start = np.where(self._axes > 0, start, self._history[-1][1])
+
+        def measure(nf, _):
+            m = refine_by_ecc(nf, self._prev, self.K, self.cfg.reserve.min_cc, step)
+            m.d_phi, m.d_theta = self._axes * (m.d_phi, m.d_theta)
+            return m
+
+        return self._iterate(image, start, measure)
 
     def process(self, frame: Frame) -> FrameResult:
         res = FrameResult(frame.index, frame.t, frame.name, FAILED)

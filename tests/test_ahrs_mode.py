@@ -119,7 +119,7 @@ def test_short_fog_uses_ecc_when_enabled():
 def test_long_fog_with_explicit_limit_ends_with_ahrs_only():
     """Предел 3 с задан явно: horizon → ecc → ahrs_only → horizon."""
     spec = replace(BASE, duration_s=7.0, fog_interval=(1.0, 6.5))
-    res, _ = run(spec, limit_ahrs_s=3.0)
+    res, _ = run(spec, limit_ahrs_s=3.0, ecc_axes_ahrs="both")
     assert order(res) == ["horizon", "ecc", "ahrs_only", "horizon"]
     before = _check_fog(spec, res)
     ecc = [r.t for r in res if r.status == "ecc"]
@@ -130,6 +130,16 @@ def test_long_fog_with_explicit_limit_ends_with_ahrs_only():
     assert np.any(first.jump != 0) and np.all(first.reserve == 0) and np.any(last_ecc.reserve != 0)
     assert [r.index for r in res if np.any(r.jump != 0)] == [first.index]
     assert first.angles == pytest.approx(first.ahrs - before.bias)
+
+
+def test_roll_only_reserve_leaves_pitch_to_ahrs():
+    """Включённый резерв по умолчанию ведёт только крен, дифферент остаётся φ_AHRS − b̂."""
+    spec = replace(BASE, duration_s=4.0, fog_interval=(1.5, 9.0))
+    res, _ = run(spec, limit_ahrs_s=10.0)
+    assert order(res) == ["horizon", "ecc"]
+    late = [r for r in res if r.status == "ecc"][1:]
+    assert all(r.reserve[1] == 0 and r.angles[1] == pytest.approx(r.ahrs[1] - r.bias[1]) for r in late)
+    assert all(r.reserve[0] != 0 for r in late)
 
 
 def test_ecc_reserve_follows_ahrs_change():
