@@ -1,6 +1,8 @@
 """Общее для скриптов tools/: папка данных, процессы."""
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -11,6 +13,15 @@ DATA_ROOT = Path(r"D:\DocProgs\testdata")      # raw\, sets\, runs\ — вне �
 
 def add_data_root(ap) -> None:
     ap.add_argument("--data-root", type=Path, default=DATA_ROOT, help=f"папка данных (по умолчанию {DATA_ROOT})")
+
+
+def link_or_copy(src: Path, dst: Path) -> None:
+    """Те же кадры в другом наборе: жёсткая ссылка, а где она невозможна — копия."""
+    if not dst.exists():
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copyfile(src, dst)
 
 
 def init_worker() -> None:

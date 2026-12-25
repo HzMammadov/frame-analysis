@@ -18,6 +18,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from .frames import ImageFolderSource
@@ -63,9 +64,9 @@ class Dataset:
                 "camera.distortion": c.get("dist"), "camera.height_m": c.get("cam_height"),
                 "camera.r_bc": c.get("R_bc"), "ahrs.time_shift_s": self.meta.get("time_shift_s")}
 
-    def horizon_gt(self) -> dict[str, tuple[float, float]] | None:
+    def horizon_gt(self, file: str = "horizon_gt.csv") -> dict[str, tuple[float, float]] | None:
         """Размеченный горизонт: имя кадра → (строка в столбце c_x, наклон в градусах)."""
-        p = self._optional("horizon_gt.csv")
+        p = self._optional(file)
         if p is None:
             return None
         with p.open(encoding="utf-8-sig", newline="") as fh:
@@ -111,7 +112,7 @@ def open_dataset(path) -> Dataset:
     return Dataset(root, ImageFolderSource(root / "frames", timestamps=root / "frames.csv"), _read_camera(root / "camera.yaml"), meta)
 
 
-def _write_table(path: Path, header, rows) -> None:
+def write_table(path: Path, header, rows) -> None:
     with path.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(header)
@@ -127,11 +128,12 @@ def write_dataset(root, names, times, camera: dict, meta: dict, ahrs: dict | Non
     """
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    _write_table(root / "frames.csv", ("file", "t"), zip(names, times))
+    write_table(root / "frames.csv", ("file", "t"), zip(names, times))
     for name, cols in (("ahrs.csv", ahrs), ("truth.csv", truth)):
         if cols is not None:
-            _write_table(root / name, cols, zip(*cols.values()))
+            write_table(root / name, cols, zip(*cols.values()))
     if horizon_gt is not None:
-        _write_table(root / "horizon_gt.csv", ("file", "v_center", "gamma"), ((n, *v) for n, v in horizon_gt.items()))
+        write_table(root / "horizon_gt.csv", ("file", "v_center", "gamma"), ((n, *v) for n, v in horizon_gt.items()))
+    camera = {k: np.asarray(v).tolist() for k, v in camera.items()}          # числа numpy YAML не пишет
     (root / "camera.yaml").write_text(yaml.safe_dump(camera, sort_keys=False, allow_unicode=True), encoding="utf-8")
     (root / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

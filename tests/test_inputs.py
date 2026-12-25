@@ -132,7 +132,7 @@ def test_dataset_format(tmp_path):
     """Набор единого формата читается напрямую: камера, R_bc, сдвиг времени, разметка горизонта."""
     root, R = tmp_path / "набор", mount_rotation(0.02, -0.08)
     write_dataset(root, ["a.png", "b.png"], [0.0, 0.1],
-                  {"width": 30, "height": 20, "f": 50.0, "cx": 14.0, "cy": 9.0, "dist": [], "cam_height": 0.7, "R_bc": R.tolist()},
+                  {"width": 30, "height": 20, "f": 50.0, "cx": 14.0, "cy": 9.0, "dist": [], "cam_height": np.float64(0.7), "R_bc": R},
                   {"time_shift_s": 0.05}, ahrs={"t": [0.0, 0.1], "roll": [1.0, 2.0], "pitch": [0.0, 0.0]},
                   horizon_gt={"b.png": (9.5, -1.0)})
     for n in ("a.png", "b.png"):

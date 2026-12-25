@@ -37,13 +37,36 @@ class Shift:
     parts: list[float]      # τ по третям записи: разброс показывает точность
 
 
-def _curve(t, x, ta, xa, taus) -> np.ndarray:
+def at(t, ta, xa) -> np.ndarray:
+    """Показания прибора в моменты t, линейно. xa — N или N×2 (крен, дифферент)."""
+    xa = np.asarray(xa, float)
+    return np.interp(t, ta, xa) if xa.ndim == 1 else np.stack([np.interp(t, ta, c) for c in xa.T], axis=1)
+
+
+def correlation_curve(t, x, ta, xa, taus) -> np.ndarray:
+    """Корреляция x(t) и xa(t − τ). Для N×2 — общая по обеим осям."""
     x = _centered(x)
     out = []
     for tau in taus:
-        y = _centered(np.interp(t - tau, ta, xa))
+        y = _centered(at(t - tau, ta, xa))
         out.append(float((x * y).sum() / max(np.sqrt((x ** 2).sum() * (y ** 2).sum()), 1e-12)))
     return np.array(out)
+
+
+WAVE_BAND_HZ = (0.35, 1.3)          # качка малого катера; медленнее — ошибка прибора на поворотах и при разгоне
+
+
+def wave_band(x, fs: float, band: tuple[float, float] = WAVE_BAND_HZ) -> np.ndarray:
+    """Составляющая в полосе частот качки, без сдвига фазы. N×2, NaN заполняются линейно, края отражаются."""
+    x, k = np.array(x, float), np.arange(len(x))
+    for i in range(x.shape[1]):
+        ok = np.isfinite(x[:, i])
+        x[:, i] = np.interp(k, k[ok], x[ok, i])
+    n = len(x)
+    F = np.fft.rfft(np.concatenate([x, x[::-1]]) - x.mean(axis=0), axis=0)
+    f = np.fft.rfftfreq(2 * n, 1 / fs)
+    F[(f < band[0]) | (f > band[1])] = 0
+    return np.fft.irfft(F, 2 * n, axis=0)[:n]
 
 
 def best_shift(t, x, ta, xa, limit_s: float = 0.5, step_s: float = 0.005, parts: int = 3) -> Shift:
@@ -51,7 +74,7 @@ def best_shift(t, x, ta, xa, limit_s: float = 0.5, step_s: float = 0.005, parts:
     taus = np.arange(-round(limit_s / step_s), round(limit_s / step_s) + 1) * step_s
 
     def peak(sel):
-        c = _curve(t[sel], x[sel], ta, xa, taus)
+        c = correlation_curve(t[sel], x[sel], ta, xa, taus)
         k = int(np.clip(np.argmax(c), 1, len(c) - 2))
         den = c[k - 1] - 2 * c[k] + c[k + 1]
         off = 0.5 * (c[k - 1] - c[k + 1]) / den if abs(den) > 1e-15 else 0.0
@@ -61,7 +84,7 @@ def best_shift(t, x, ta, xa, limit_s: float = 0.5, step_s: float = 0.005, parts:
     tau, r = peak(every)
     edges = np.linspace(0, len(t), parts + 1).astype(int)
     thirds = [peak(np.arange(a, b))[0] for a, b in zip(edges, edges[1:]) if b - a > 20]
-    return Shift(tau, r, float(_curve(t, x, ta, xa, [0.0])[0]), thirds)
+    return Shift(tau, r, float(correlation_curve(t, x, ta, xa, [0.0])[0]), thirds)
 
 
 @dataclass
@@ -106,6 +129,17 @@ def transfer_function(x, y, fs: float, nperseg: int = 64, max_missing: float = 0
     scale = 2.0 / (fs * (w ** 2).sum() * len(X))
     return Transfer(np.fft.rfftfreq(nperseg, 1 / fs)[1:], np.abs(G)[1:], np.degrees(np.angle(G))[1:],
                     (explained / np.maximum(Syy, 1e-30))[1:], (np.einsum("fii->fi", Sxx).real * scale)[1:], len(X))
+
+
+def yaw_from_waves(line_wave_deg, ahrs_wave_deg) -> float:
+    """Разворот камеры по курсу ψ₀, градусы, по перекрёстной связи крена и дифферента в полосе качки.
+
+    При малых углах φ_к = g₁φ + ψ₀θ, θ_к = g₂θ − ψ₀φ. Усиления g свободны, чтобы гашение качки прибором не влияло на ψ₀.
+    """
+    (yf, yt), (f, t) = np.asarray(line_wave_deg, float).T, np.asarray(ahrs_wave_deg, float).T
+    z = np.zeros_like(f)
+    A = np.concatenate([np.stack([f, z, t], axis=1), np.stack([z, t, -f], axis=1)])
+    return float(np.degrees(np.linalg.lstsq(A, np.concatenate([yf, yt]), rcond=None)[0][2]))
 
 
 def fit_mount(line_angles_deg, ahrs_deg, with_yaw: bool = True, start=(0.0, 0.0, 0.0)) -> tuple[np.ndarray, np.ndarray]:
