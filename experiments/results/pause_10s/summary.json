@@ -13,9 +13,9 @@
       9
     ],
     "pause_s": [
-      10.0,
-      10.0,
-      10.0
+      9.8,
+      9.8,
+      9.8
     ],
     "size": [
       640,
@@ -23,37 +23,59 @@
     ]
   },
   "threshold_deg_per_s": {
-    "phi_limit_3s": {
-      "pooled": 0.07422002572779492,
-      "by_seed": [
-        0.09268361469207001,
-        0.0718849978068024,
-        0.035082758034388255
-      ]
+    "both_3s": {
+      "phi": {
+        "pooled": 0.1,
+        "by_seed": [
+          0.1,
+          0.07829664452937776,
+          0.03901611752705254
+        ]
+      },
+      "theta": {
+        "pooled": null,
+        "by_seed": [
+          null,
+          null,
+          null
+        ]
+      }
     },
-    "theta_limit_3s": {
-      "pooled": null,
-      "by_seed": [
-        null,
-        null,
-        null
-      ]
+    "both_10s": {
+      "phi": {
+        "pooled": 0.04368775496704283,
+        "by_seed": [
+          0.05271830914462602,
+          0.051449970518740944,
+          0.0313136028239457
+        ]
+      },
+      "theta": {
+        "pooled": null,
+        "by_seed": [
+          null,
+          null,
+          null
+        ]
+      }
     },
-    "phi_limit_10s": {
-      "pooled": 0.04525148004681291,
-      "by_seed": [
-        0.058185545024587476,
-        0.046084118194239236,
-        0.029730621194601167
-      ]
-    },
-    "theta_limit_10s": {
-      "pooled": null,
-      "by_seed": [
-        null,
-        null,
-        null
-      ]
+    "roll_10s": {
+      "phi": {
+        "pooled": 0.05076234249182932,
+        "by_seed": [
+          0.06331548510662427,
+          0.05087269855812321,
+          0.023902655562385362
+        ]
+      },
+      "theta": {
+        "pooled": null,
+        "by_seed": [
+          null,
+          null,
+          null
+        ]
+      }
     }
   },
   "estimate_example_7_deg_per_s": 0.05
