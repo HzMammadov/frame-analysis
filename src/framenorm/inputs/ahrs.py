@@ -63,7 +63,7 @@ class ArrayAhrsSource:
             if abs(ts[j] - t) <= eps:          # момент кадра совпал с отсчётом, интерполяция не нужна
                 return AhrsSample(True, float(self.phi[j]), float(self.theta[j]))
         gap = ts[i] - ts[i - 1]
-        if gap > self.max_gap_s:
+        if gap > self.max_gap_s + eps:         # шаг ровно 0,1 с в двоичной записи бывает чуть больше 0,1
             return AhrsSample(False, reason=f"{NO_DATA}: разрыв {gap:.2f} с")
         w = (t - ts[i - 1]) / gap
         return AhrsSample(True, float((1 - w) * self.phi[i - 1] + w * self.phi[i]),

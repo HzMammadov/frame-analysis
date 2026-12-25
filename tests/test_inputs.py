@@ -6,7 +6,7 @@ import pytest
 from framenorm.cli import extract_frames
 from framenorm.config import AhrsConfig, load_config
 from framenorm.core.geometry import mount_rotation
-from framenorm.inputs.ahrs import AhrsError, CsvAhrsSource
+from framenorm.inputs.ahrs import AhrsError, ArrayAhrsSource, CsvAhrsSource
 from framenorm.inputs.dataset import DatasetError, is_dataset, open_dataset, write_dataset
 from framenorm.inputs.frames import FrameSourceError, ImageFolderSource, VideoSource, open_frames
 from framenorm.inputs.imageio import write_image
@@ -56,6 +56,8 @@ def test_csv_gap_and_range_are_marked(tmp_path):
         s = a.sample(t)
         assert not s.valid and s.reason.startswith("нет данных AHRS") and word in s.reason
     assert a.sample(0.05).valid and a.sample(0.50).valid       # отсчёты на краях разрыва годятся
+    regular = ArrayAhrsSource(np.arange(200) * 0.1 + 0.0582, np.zeros(200), np.zeros(200), max_gap_s=0.1)
+    assert all(regular.sample(k / 10).valid for k in range(1, 200))          # шаг, равный допустимому разрыву, годится
     wide = CsvAhrsSource(_csv(tmp_path, SIMPLE), AhrsConfig(max_gap_s=0.01))
     assert not wide.sample(0.02).valid
 
