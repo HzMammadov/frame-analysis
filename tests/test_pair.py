@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from framenorm.core.geometry import camera_matrix, homography
+from framenorm.core.geometry import camera_matrix, homography, horizon_dip_rad
 from framenorm.core.horizon import corrections_from_horizon, detect_horizon, to_gray
 from framenorm.inputs.pair import PipelineParams, compare_with_truth, normalize_pair
 from framenorm.synth.scene import disturb_image, render_scene
@@ -62,7 +62,7 @@ def test_ahrs_outside_strobe_falls_back_to_ecc(pair):
     """Большая ошибка AHRS (3°) выводит горизонт из строба — должен включиться ECC."""
     f1, f2 = pair
     res = normalize_pair(f1, f2, K, (TRUE[0] + 3.0, TRUE[1] + 3.0))
-    assert res.log[0].method == "ecc"
+    assert res.status == "ok" and all(it.method == "ecc" for it in res.log)     # источник не меняется
     err = compare_with_truth(res, *TRUE)
     assert abs(err["roll_error_deg"]) < TOL_DEG and abs(err["pitch_error_deg"]) < TOL_DEG
 
@@ -155,3 +155,38 @@ def test_fog_pair_uses_ecc(fog_pair):
     assert not res.ref_horizon.valid and res.first_horizon is None
     assert res.status == "ok" and all(it.method == "ecc" for it in res.log)
     assert abs(err["roll_error_deg"]) < 0.08 and abs(err["pitch_error_deg"]) < 0.05
+
+
+# --- эталон без горизонта: запасной горизонт кадра 2 и сверка ECC с ним ---
+
+def _wavy(phi=0.0, theta=0.0, **kw):
+    return render_scene(FW, FH, FK, np.radians(phi), np.radians(theta), **{"supersample": 1, "wave_gain": 3, **kw})
+
+
+@pytest.mark.parametrize("ahrs", [None, (3.3, 0.7)])
+def test_blind_reference_falls_back_to_horizon(ahrs):
+    """ECC по чужому эталону в дымке не сходится — остаётся горизонт кадра 2 и абсолютная нормаль."""
+    other = _wavy(fog=1.5, seed=99, boats=[], noise_seed=1, supersample=2)
+    res = normalize_pair(other, _wavy(3.0, 1.0, noise_seed=2, supersample=2), FK, ahrs)
+    assert not res.ref_horizon.valid and "ECC" in res.log[0].detail
+    assert res.status == "ok" and all(it.method == "horizon" for it in res.log)
+    err = compare_with_truth(res, 3.0, 1.0)
+    assert abs(err["roll_error_deg"]) < 0.05 and abs(err["pitch_error_deg"]) < 0.25    # смещение детектора ~1 px
+
+
+@pytest.mark.parametrize("reference", ["нет", "в дымке"])
+def test_camera_height_lowers_v0(reference):
+    """Абсолютная нормаль учитывает понижение горизонта и без эталона, и с эталоном без горизонта."""
+    f1 = None if reference == "нет" else _wavy(fog=1.5)
+    res = normalize_pair(f1, _wavy(fog=1.5, noise_seed=2), FK, (0.0, 0.0), PipelineParams(cam_height_m=20.0))
+    assert res.v0 - FK[1, 2] == pytest.approx(FK[1, 1] * np.tan(horizon_dip_rad(20.0))) and res.v0 > FK[1, 2]
+
+
+def test_ecc_that_contradicts_horizon_is_partial():
+    """Эталон в дымке, кадр 2 ясный: ECC сходится уверенно, но ложно. Горизонт кадра 2 это выдаёт."""
+    res = normalize_pair(_wavy(fog=1.5, noise_seed=1, supersample=2),
+                         _wavy(3.0, 1.0, noise_seed=2, wave_t=5.0, supersample=2), FK, (3.3, 0.7))
+    assert all(it.method == "ecc" for it in res.log)
+    assert abs(compare_with_truth(res, 3.0, 1.0)["pitch_error_deg"]) > 2.0
+    assert res.status == "partial" and "расходится с горизонтом кадра 2" in res.reason
+    assert res.reason in res.log[-1].detail

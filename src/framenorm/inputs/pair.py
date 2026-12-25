@@ -4,9 +4,17 @@
 визуальное уточнение по горизонту (пп. 5.2–5.3) → резерв ECC (п. 5.4) → только AHRS.
 Без углов AHRS первая итерация ищет горизонт по всему кадру, следующие — в стробе v₀ ± Δ_z.
 
+Порядок источников поправки:
+  эталон с горизонтом   горизонт кадра 2, при неудаче ECC по эталону;
+  эталон без горизонта  ECC по эталону, при неудаче горизонт кадра 2 относительно абсолютной нормали;
+  без эталона           только горизонт относительно абсолютной нормали v₀ = c_y + f·tg(понижение).
+Источник, сработавший на первой итерации, держится до конца кадра: у ECC и горизонта разные цели,
+и чередование уводило бы углы то к одной, то к другой.
+
 Статусы:
   ok         углы уточнены по изображению, итерации сошлись;
-  partial    поправки есть, но итерации не сошлись или прервались;
+  partial    поправки есть, но итерации не сошлись или прервались, либо ECC расходится
+             с достоверным горизонтом кадра 2 больше чем на 0.5°;
   ahrs_only  изображение не помогло, взяты углы AHRS;
   failed     нет ни одного источника углов, нормализованного кадра нет.
 """
@@ -30,10 +38,11 @@ SOURCE_IMAGE = "только изображение"
 class PipelineParams:
     band_px: float = 25.0        # Δ_z при f = 1000 px (п. 5.5); масштабируется пропорционально f
     max_iter: int = 6
-    tol_deg: float = 0.005       # остановка, когда поправка меньше этого значения
+    tol_px: float = 0.5          # остановка, когда поправка сдвигает кадр меньше чем на столько пикселей
     use_horizon: bool = True
     use_ecc: bool = True
-    cam_height_m: float = 0.0    # высота камеры для v₀ без эталона (понижение горизонта, п. 4.4)
+    cam_height_m: float = 0.0    # высота камеры для абсолютной нормали (понижение горизонта, п. 4.4)
+    max_disagreement_deg: float = 0.5   # расхождение ECC с горизонтом кадра 2, после которого статус partial
     horizon: HorizonParams = field(default_factory=HorizonParams)
 
 
@@ -120,6 +129,21 @@ def _evaluate(g1, g2_raw, g2_norm, mask, mask2, final: HorizonResult | None,
     return out
 
 
+def _compare_with_horizon(g2n, mask, K, v0, gamma0, p: PipelineParams) -> str:
+    """Сверка итога ECC с горизонтом кадра 2. Возвращает причину недоверия или пустую строку.
+
+    ECC может уверенно сойтись к ложному совмещению, например когда эталон в дымке, а кадр 2 ясный.
+    """
+    hz = detect_horizon(g2n, K[0, 2], None, mask, p.horizon)
+    if not hz.valid:
+        return ""
+    d_phi, d_theta = np.degrees(corrections_from_horizon(hz, v0, gamma0, K[1, 1]))
+    if max(abs(d_phi), abs(d_theta)) <= p.max_disagreement_deg:
+        return ""
+    return (f"ECC расходится с горизонтом кадра 2: крен {d_phi:+.2f}°, дифферент {d_theta:+.2f}° "
+            f"(допуск {p.max_disagreement_deg:g}°); ложное совмещение или эталон снят не при нулевых углах")
+
+
 def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
                    ahrs_deg: tuple[float, float] | None = None,
                    params: PipelineParams | None = None,
@@ -135,26 +159,31 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
     p = params or PipelineParams()
     if frame1 is not None and frame1.shape[:2] != frame2.shape[:2]:
         raise ValueError("Кадры должны быть одного размера")
-    w = frame2.shape[1]
+    h, w = frame2.shape[:2]
     f, cx, cy = K[1, 1], K[0, 2], K[1, 2]
+    r_max = float(np.hypot(max(cx, w - cx), max(cy, h - cy)))    # самый дальний от главной точки пиксель
     band = p.band_px * f / 1000.0
     g1 = None if frame1 is None else to_gray(frame1)
     g2_raw = to_gray(frame2)
 
-    # Эталон: горизонт первого кадра задаёт целевую строку v₀ и наклон γ₀
-    ref_blind = False            # эталон есть, но горизонта на нём нет
+    # Эталон: горизонт первого кадра задаёт целевую строку v₀ и наклон γ₀. Без него — абсолютная нормаль
+    v0, gamma0 = horizon_row(K, p.cam_height_m), 0.0
     if g1 is None:
         ref = HorizonResult(False, reason="эталон не задан")
-        v0, gamma0 = horizon_row(K, p.cam_height_m), 0.0
         reference = "без эталона: v0 = c_y + f·tg(понижение горизонта)"
+        order = ["horizon"]
     else:
         ref = (detect_horizon(g1, cx, None, None, p.horizon) if p.use_horizon
                else HorizonResult(False, reason="отключено"))
         if ref.valid:
             v0, gamma0, reference = ref.v_center, ref.gamma, "горизонт кадра 1"
+            order = ["horizon", "ecc"]
         else:
-            v0, gamma0, reference = cy, 0.0, f"v0 = c_y (горизонт кадра 1 не найден: {ref.reason})"
-            ref_blind = p.use_horizon
+            # горизонт кадра 2 нельзя брать первым: в густой дымке за него сошла бы её граница
+            reference = (f"кадр 1 через ECC (горизонт кадра 1 не найден: {ref.reason}); "
+                         "запасной вариант: v0 = c_y + f·tg(понижение горизонта)")
+            order = ["ecc", "horizon"]
+    order = [m for m in order if (p.use_horizon if m == "horizon" else p.use_ecc)]
 
     have_ahrs = ahrs_deg is not None
     phi, theta = (np.radians(ahrs_deg[0]), np.radians(ahrs_deg[1])) if have_ahrs else (0.0, 0.0)
@@ -162,7 +191,7 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
     have_prior = have_ahrs
     log: list[IterationLog] = []
     first_hz: HorizonResult | None = None
-    used: set[str] = set()
+    chosen: str | None = None    # источник поправки этого кадра
     converged = False
     detail = ""
 
@@ -182,48 +211,42 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
                 return None
             where = "строб ±%.0f px" % band if strobe else "весь кадр"
             details.append(f"горизонт ({where}): v_ü={hz.v_center:.2f} px, γ_ü={np.degrees(hz.gamma):.3f}°")
-            return ("horizon", *corrections_from_horizon(hz, v0, gamma0, f))
+            return corrections_from_horizon(hz, v0, gamma0, f)
 
         def by_ecc():
-            if g1 is None:
-                details.append("ECC невозможен: эталон не задан")
-                return None
             e = ecc_euclidean(g1, g2, mask)
             if not e.ok:
                 details.append(e.reason)
                 return None
             d_phi, d_theta, gam, tv = corrections_from_ecc(e.warp, K)
             details.append(f"ECC: γ={np.degrees(gam):.3f}°, t_v={tv:.2f} px, cc={e.cc:.4f}")
-            return "ecc", d_phi, d_theta
+            return d_phi, d_theta
 
-        # На эталоне горизонта нет — значит, его нельзя брать первым и на кадре 2: в густой дымке
-        # за него сойдёт её граница. Сначала ECC; горизонт — только в стробе вокруг углов AHRS.
-        if ref_blind:
-            order = [by_ecc] if p.use_ecc and "horizon" not in used else []
-            if have_ahrs and "ecc" not in used:
-                order.append(by_horizon)
-        else:
-            order = ([by_horizon] if p.use_horizon else []) + ([by_ecc] if p.use_ecc else [])
-        step = next((r for r in (m() for m in order) if r is not None), None)
-        detail = "; ".join(details)
+        step = None
+        for method in [chosen] if chosen else order:
+            step = by_horizon() if method == "horizon" else by_ecc()
+            if step is not None:
+                chosen = method
+                break
+        detail = "; ".join(details) or "нет источников поправки"
 
         if step is None:
             log.append(IterationLog(k, "none", float(np.degrees(phi)), float(np.degrees(theta)), 0.0, 0.0, detail))
             break
-        method, d_phi, d_theta = step
-        used.add(method)
+        d_phi, d_theta = step
         phi += d_phi
         theta += d_theta
         have_prior = True
-        log.append(IterationLog(k, method, float(np.degrees(phi)), float(np.degrees(theta)),
+        log.append(IterationLog(k, chosen, float(np.degrees(phi)), float(np.degrees(theta)),
                                 float(np.degrees(d_phi)), float(np.degrees(d_theta)), detail))
-        if max(abs(d_phi), abs(d_theta)) < np.radians(p.tol_deg):
+        # крен поворачивает кадр вокруг главной точки, дифферент сдвигает по вертикали
+        if abs(d_phi) * r_max + abs(d_theta) * f < p.tol_px:
             converged = True
             break
 
     if converged:
         status, reason = "ok", ""
-    elif used:
+    elif chosen:
         status = "partial"
         reason = detail if log[-1].method == "none" else f"поправки не сошлись за {p.max_iter} итераций"
     elif have_ahrs:
@@ -237,6 +260,11 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
     norm, mask = normalize_frame(frame2, H, src_mask=mask2)
     g2n = to_gray(norm)
     final_hz = detect_horizon(g2n, cx, (v0 - band, v0 + band), mask, p.horizon) if p.use_horizon else None
+    if chosen == "ecc" and p.use_horizon:
+        doubt = _compare_with_horizon(g2n, mask, K, v0, gamma0, p)
+        if doubt:
+            status, reason = "partial", "; ".join(filter(None, (reason, doubt)))
+            log[-1].detail += f"; {doubt}"
     metrics = _evaluate(g1, g2_raw, g2n, mask, mask2, final_hz, v0, gamma0, cx, w)
     return PairResult(norm, mask, H, phi, theta, K, v0, gamma0, reference, angle_source,
                       ref, first_hz, final_hz, log, metrics, status, reason)
