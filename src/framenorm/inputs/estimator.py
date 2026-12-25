@@ -22,6 +22,7 @@ from ..core.single import Correction, NormalizedFrame, normalize_by_angles, refi
 from .ahrs import AhrsSource
 from .bias_filter import BiasFilter
 from .frames import Frame
+from .lowpass import LowPass
 
 NAN = float("nan")
 HORIZON, ECC, AHRS_ONLY, FAILED = "horizon", "ecc", "ahrs_only", "failed"
@@ -224,6 +225,8 @@ class ImageEstimator:
         self.K, self.cfg, self.src_mask = K, cfg, src_mask
         self.delta_z = cfg.horizon.delta_z(K)
         self._axes = _axes_mask(cfg.reserve.ecc_axes_image)
+        self._hold_pitch = cfg.reserve.ecc_axes_image == "roll"
+        self._pitch_mean = LowPass(cfg.reserve.pitch_lpf_s)      # θ̄ по кадрам с горизонтом
         if reference is None:
             self.v0, self.gamma0 = cfg.camera.v0(K), 0.0
         else:
@@ -234,11 +237,23 @@ class ImageEstimator:
             self.v0, self.gamma0 = hz.v_center, hz.gamma
         self._history: list[tuple[float, np.ndarray]] = []       # до двух последних (t, углы)
         self._prev: NormalizedFrame | None = None
+        self._prev_image: np.ndarray | None = None               # исходный кадр, из которого построен _prev
+        self._t_prev: float | None = None                        # время прошлого кадра с любым статусом
         self._t_horizon = NAN
 
     def _lose(self) -> None:
         """Углы потеряны: дальше горизонт ищется по всему кадру, как на первом."""
-        self._history, self._prev = [], None
+        self._history, self._prev, self._prev_image = [], None, None
+
+    def _remember(self, frame: Frame, nf: NormalizedFrame, held: bool) -> None:
+        """held — дифферент этого или прошлого кадра не измерен, а равен θ̄. Скачок между θ̄ и измеренным
+        дифферентом — не движение, скорости из него не взять, поэтому прогноз берёт дифферент без экстраполяции."""
+        angles = np.array([nf.phi, nf.theta])
+        if held and self._history:
+            t, prev = self._history[-1]
+            self._history[-1] = (t, np.array([prev[0], angles[1]]))
+        self._history = [*self._history, (frame.t, angles)][-2:]
+        self._prev, self._prev_image = nf, frame.image
 
     def _predict(self, t: float) -> tuple[np.ndarray, bool]:
         """Прогноз углов и признак поиска по всему кадру."""
@@ -280,12 +295,20 @@ class ImageEstimator:
         return (nf, m) if nf is not None else (None, failed)
 
     def _by_ecc(self, image, start):
-        """Совмещение с прошлым кадром. При ecc_axes_image = roll дифферент держится таким, как на прошлом кадре."""
-        step = np.arctan(self.delta_z / self.K[1, 1])
-        start = np.where(self._axes > 0, start, self._history[-1][1])
+        """Совмещение с прошлым кадром. При ecc_axes_image = roll измеряется только крен, дифферент равен θ̄.
+
+        Прошлый кадр тогда тоже строится с дифферентом θ̄. Иначе на первом кадре без горизонта ECC увидел бы
+        сдвиг на θ − θ̄, а это вся амплитуда качки.
+        """
+        step, prev = np.arctan(self.delta_z / self.K[1, 1]), self._prev
+        if self._hold_pitch:
+            mean = self._pitch_mean.value
+            start = np.array([start[0], mean])
+            if prev.theta != mean:
+                prev = normalize_by_angles(self._prev_image, prev.phi, mean, self.K, self.src_mask)
 
         def measure(nf, _):
-            m = refine_by_ecc(nf, self._prev, self.K, self.cfg.reserve.min_cc, step)
+            m = refine_by_ecc(nf, prev, self.K, self.cfg.reserve.min_cc, step)
             m.d_phi, m.d_theta = self._axes * (m.d_phi, m.d_theta)
             return m
 
@@ -294,6 +317,7 @@ class ImageEstimator:
     def process(self, frame: Frame) -> FrameResult:
         res = FrameResult(frame.index, frame.t, frame.name, FAILED)
         start, full = self._predict(frame.t)
+        dt, self._t_prev = 0.0 if self._t_prev is None else frame.t - self._t_prev, frame.t
         in_reserve = bool(self._history) and self._history[-1][0] > self._t_horizon
         nf, m = self._by_horizon(frame.image, start, full)
         if nf is None and in_reserve and not full:
@@ -306,8 +330,10 @@ class ImageEstimator:
         else:
             res.reason = m.reason
             limit = self.cfg.reserve.limit_image_s
-            if self._prev is None:
-                res.reason += "; резерва ECC нет: горизонта ещё не было или углы потеряны"
+            if self._pitch_mean.value is None:
+                res.reason += "; резерва ECC нет: горизонта ещё не было, крен и средний дифферент θ̄ неизвестны"
+            elif self._prev is None:
+                res.reason += "; резерва ECC нет: углы потеряны, нужен горизонт"
             elif frame.t - self._t_horizon > limit:
                 res.reason += f"; предел резерва ECC: больше {limit:g} с без горизонта"
             else:
@@ -315,6 +341,8 @@ class ImageEstimator:
                 res.set_measurement(e)
                 if nf is not None:
                     res.status = ECC
+                    if self._hold_pitch:
+                        res.reason += f"; дифферент не измерен, взят средний θ̄ = {np.degrees(nf.theta):+.2f}°"
                 else:
                     res.reason += f"; {e.reason}"
             if nf is None and not full:
@@ -327,6 +355,7 @@ class ImageEstimator:
             self._lose()
             return res
         res.frame, res.angles = nf, np.array([nf.phi, nf.theta])
-        self._prev = nf
-        self._history = [*self._history, (frame.t, res.angles)][-2:]
+        if res.status == HORIZON:
+            self._pitch_mean.update(nf.theta, dt)                # время без горизонта θ̄ не старит
+        self._remember(frame, nf, held=self._hold_pitch and (in_reserve or res.status == ECC))
         return res

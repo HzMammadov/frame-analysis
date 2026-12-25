@@ -69,7 +69,8 @@ class ReserveConfig:
     limit_image_s: float = 10.0          # без AHRS: дрейф ~0.5° за 10 с (п. 5.5)
     # Что поправляет ECC: both — крен и дифферент, roll — только крен (experiments/ecc_*.py)
     ecc_axes_ahrs: str = "roll"          # дифферент — φ_AHRS − b̂: ECC в дымке уводит его на градусы
-    ecc_axes_image: str = "both"         # при roll дифферент держится на последнем; точнее при амплитуде < 2°
+    ecc_axes_image: str = "roll"         # дифферент — средний θ̄ по кадрам с горизонтом
+    pitch_lpf_s: float = 5.0             # T_ф сглаживания θ̄, (5), п. 2.3: 3–8 с; 0 — держать последний дифферент
     min_cc: float = 0.5                  # меньшая корреляция — совмещение не удалось
 
 
@@ -122,6 +123,7 @@ class Config:
         need({r.ecc_axes_ahrs, r.ecc_axes_image} <= {"both", "roll"}, "reserve.ecc_axes_ahrs и ecc_axes_image: both или roll")
         need(min(r.limit_ahrs_s, r.limit_image_s) >= 0, "reserve: limit_ahrs_s и limit_image_s не могут быть отрицательными")
         rc = self.recapture
+        need(r.pitch_lpf_s >= 0, "reserve.pitch_lpf_s не может быть отрицательным")
         need(rc.after_s >= 0 and rc.frames >= 1 and rc.sigma_v_px >= 0 and rc.min_tol_px > 0,
              "recapture: after_s >= 0, frames >= 1, sigma_v_px >= 0 и min_tol_px > 0")
         need(i.max_interval_s > 0 and i.max_iter >= 1, "image_only: max_interval_s > 0 и max_iter >= 1")

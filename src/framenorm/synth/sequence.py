@@ -31,6 +31,7 @@ class SequenceSpec:
     pitch_amp_deg: float = 3.0
     pitch_period_s: float = 6.0
     pitch_phase_deg: float = 60.0
+    pitch_mean_deg: float = 0.0          # ходовой дифферент
     # AHRS: показание = истинный угол + смещение + дрейф·t + белый шум
     ahrs_rate_hz: float = 100.0
     bias_roll_deg: float = 0.3
@@ -72,7 +73,8 @@ def true_angles_deg(spec: SequenceSpec, t) -> tuple[np.ndarray, np.ndarray]:
     """Истинные крен и дифферент на моменты t, градусы."""
     t = np.asarray(t, float)
     roll = spec.roll_amp_deg * np.sin(2 * np.pi * t / spec.roll_period_s)
-    pitch = spec.pitch_amp_deg * np.sin(2 * np.pi * t / spec.pitch_period_s + np.radians(spec.pitch_phase_deg))
+    pitch = spec.pitch_mean_deg + spec.pitch_amp_deg * np.sin(
+        2 * np.pi * t / spec.pitch_period_s + np.radians(spec.pitch_phase_deg))
     return roll, pitch
 
 

@@ -24,7 +24,8 @@ def _frame(spec: SequenceSpec, index: int):
 
 def frames(spec: SequenceSpec, indices=None) -> list:
     """Кадры последовательности (все или с номерами indices). Одинаковые кадры общие для разных тестов."""
-    plain = SequenceSpec(width=spec.width, height=spec.height, fps=spec.fps, wave_gain=spec.wave_gain)
+    plain = SequenceSpec(width=spec.width, height=spec.height, fps=spec.fps, wave_gain=spec.wave_gain,
+                         pitch_mean_deg=spec.pitch_mean_deg)
     return [_frame(replace(plain, base_fog=round(spec.fog_at(i / spec.fps), 6)), i)
             for i in (range(spec.n_frames) if indices is None else indices)]
 

@@ -6,6 +6,7 @@ import pytest
 from seqtools import BASE, FRAME_TOL, MEAN_TOL, config, errors_deg, frames, order
 
 from framenorm.inputs.estimator import ImageEstimator, NoReferenceHorizonError
+from framenorm.inputs.lowpass import LowPass
 from framenorm.synth.scene import render_scene
 from framenorm.synth.sequence import true_angles_deg
 
@@ -53,31 +54,70 @@ def test_fog_ecc_then_failed_then_horizon():
     assert np.abs(errors_deg(spec, back)).max() < FRAME_TOL
 
 
-def test_short_fog_is_bridged_by_ecc():
+@pytest.mark.parametrize("axes, limit_deg", [("both", 2.5), ("roll", 6.0)])
+def test_short_fog_is_bridged_by_ecc(axes, limit_deg):
     spec = replace(BASE, fog_interval=(1.5, 4.5))
-    res = run(spec)
+    res = run(spec, reserve={"ecc_axes_image": axes})
     assert order(res) == ["horizon", "ecc", "horizon"]
-    fog = [r for r in res if r.status == "ecc"]
-    # ECC дрейфует: видит бегущие волны и границу дымки, которая отходит от горизонта, пока дымка
-    # густеет, и возвращается, когда редеет. Пик ошибки θ ≈ 2.2°, размах качки по θ — 6°
-    assert 0.1 < np.abs(errors_deg(spec, fog)).max() < 2.5
+    fog = np.abs(errors_deg(spec, [r for r in res if r.status == "ecc"])).max(axis=0)
+    # both: ECC дрейфует — видит бегущие волны и границу дымки, которая отходит от горизонта, пока дымка
+    # густеет, и возвращается, когда редеет. Пик ошибки θ ≈ 2.2°. roll: ошибка θ — сама качка, размах 6°
+    assert fog[0] < 0.5 and 0.1 < fog[1] < limit_deg
     back = [r for r in res if r.t >= 4.5]
     assert np.abs(errors_deg(spec, back)).max() < FRAME_TOL
 
 
-def test_roll_only_ecc_holds_pitch():
-    """ecc_axes_image = roll: дифферент держится на последнем, найденном по горизонту, крен идёт за качкой."""
+# --- дифферент в дымке: средний θ̄ ---
+
+def test_low_pass_step_and_ripple():
+    """(5), п. 2.3: скачок отрабатывается за T_ф на 63 %, качка с периодом 6 с ослабляется в √(1 + (ωT)²) раз."""
+    step, wave, w = LowPass(5.0), LowPass(5.0), 2 * np.pi / 6
+    step.update(0.0, 0.0)
+    assert [step.update(1.0, 0.1) for _ in range(50)][-1] == pytest.approx(1 - np.exp(-1))
+    out = np.array([wave.update(2.0 + 3.0 * np.sin(w * k / 10), 0.1) for k in range(600)])[-60:]
+    assert out.mean() == pytest.approx(2.0, abs=0.01)
+    assert np.ptp(out) / 2 == pytest.approx(3.0 / np.hypot(1, 5 * w), rel=0.05)
+
+
+@pytest.mark.parametrize("time_const", [5.0, 0.0])
+def test_pitch_in_fog_is_the_smoothed_one(time_const):
+    """По умолчанию дифферент в дымке равен θ̄, крен по-прежнему ведёт ECC. T_ф = 0 — последний дифферент."""
     spec = replace(BASE, duration_s=4.0, fog_interval=(1.5, 9.0))
-    res = run(spec, reserve={"ecc_axes_image": "roll"})
+    res = run(spec, reserve={"pitch_lpf_s": time_const})
     assert order(res) == ["horizon", "ecc"]
-    lost = [r for r in res if r.status == "ecc"]
-    assert all(r.angles[1] == res[lost[0].index - 1].angles[1] for r in lost)
+    clear, lost = [r for r in res if r.status == "horizon"], [r for r in res if r.status == "ecc"]
+    mean, gain = clear[0].angles[1], 1 - np.exp(-0.1 / time_const) if time_const else 1.0
+    for r in clear[1:]:
+        mean += gain * (r.angles[1] - mean)
+    assert np.array([r.angles[1] for r in lost]) == pytest.approx(mean, abs=1e-9)
     assert np.abs(errors_deg(spec, lost)[:, 0]).max() < 0.5
+    assert all("взят средний θ̄" in r.reason for r in lost)
+
+
+def test_pitch_mean_follows_trim_and_survives_fog():
+    """Ходовой дифферент 2°: в дымке держится он, а не ноль. Время в дымке θ̄ не старит."""
+    spec = replace(BASE, duration_s=12.0, pitch_mean_deg=2.0, fog_interval=(9.0, 11.0))
+    # до дымки хватает редких кадров: при интервале больше 0.5 с горизонт ищется по всему кадру
+    pick = [i for i in range(spec.n_frames) if i % 6 == 0 or i >= 87]
+    est = ImageEstimator(spec.K, config(spec))
+    res = [est.process(f) for f in frames(spec, pick)]
+    assert order(res) == ["horizon", "ecc", "horizon"]
+    held = {float(np.degrees(r.angles[1])) for r in res if r.status == "ecc"}
+    assert len(held) == 1 and held.pop() == pytest.approx(2.0, abs=0.25 * spec.pitch_amp_deg)
+    last = [r for r in res if r.status == "ecc"][-1]
+    back = res[res.index(last) + 1:]
+    assert np.abs(errors_deg(spec, back)).max() < FRAME_TOL
+    mean = last.angles[1]
+    for r in back:                                             # шаг фильтра — 0.1 с, а не вся пауза
+        mean += (1 - np.exp(-0.1 / 5.0)) * (r.angles[1] - mean)
+    assert est._pitch_mean.value == pytest.approx(mean, abs=1e-9)
 
 
 def test_first_frame_in_fog_waits_for_horizon():
+    """Ясных кадров не было: неизвестны и θ̄, и крен, ECC не от чего отсчитывать. Кадр — failed с причиной."""
     res = run(replace(BASE, duration_s=2.0, fog_interval=(-5.0, 1.0)))
     assert order(res) == ["failed", "horizon"]
+    assert all("средний дифферент θ̄ неизвестны" in r.reason for r in res if r.status == "failed")
 
 
 def test_sudden_jump_is_found_in_the_same_frame():
