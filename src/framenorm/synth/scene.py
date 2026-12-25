@@ -32,6 +32,18 @@ DEFAULT_BOATS = [
 ]
 
 
+# Волны: размер, м; амплитуда; направление бега, градусы (0 — вправо, 90 — от камеры).
+# Направления разные, поэтому рисунок волн со временем меняется, а не сдвигается целиком.
+WAVES = [(1.5, 0.5, 250.0), (4.0, 0.8, 300.0), (12.0, 1.0, 215.0), (35.0, 0.7, 275.0)]
+
+
+def _wave_shift(scale: float, direction_deg: float, t: float) -> tuple[float, float]:
+    """Смещение волн за время t, м. Скорость — фазовая для глубокой воды, √(g·λ/2π), λ ≈ 4·scale."""
+    path = float(np.sqrt(9.81 * 4.0 * scale / (2.0 * np.pi))) * t
+    a = np.radians(direction_deg)
+    return path * float(np.cos(a)), path * float(np.sin(a))
+
+
 def _noise_texture(rng: np.random.Generator, size: int = 256) -> np.ndarray:
     tex = rng.random((size, size)).astype(np.float32)
     return cv2.GaussianBlur(tex, (0, 0), 1.2)
@@ -47,11 +59,14 @@ def _sample(tex: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta: float = 0.0,
                  cam_height: float = 15.0, boats: list[Boat] | None = None, seed: int = 7, noise_seed: int = 0,
-                 noise_sigma: float = 2.0, fog: float = 0.0, supersample: int = 2) -> np.ndarray:
+                 noise_sigma: float = 2.0, fog: float = 0.0, supersample: int = 2,
+                 wave_t: float = 0.0, wave_gain: float = 1.0) -> np.ndarray:
     """Кадр морской сцены (BGR uint8) для камеры с креном φ и дифферентом θ (радианы).
 
     seed — зерно сцены (облака, волны), noise_seed — зерно шума матрицы.
-    fog ∈ [0, 1] — дымка у горизонта: при 1 контраст «небо — море» падает в несколько раз.
+    fog — дымка у горизонта: 0 — ясно, при 1 контраст «небо — море» падает в несколько раз,
+    при 1.18 и больше горизонт закрыт полностью. wave_t — время, с: волны бегут.
+    wave_gain — контраст волн; при 1 они слабее, чем на реальных кадрах, в 3–5 раз.
     """
     boats = DEFAULT_BOATS if boats is None else boats
     rng = np.random.default_rng(seed)
@@ -94,14 +109,15 @@ def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta
     D = np.sqrt(X * X + Z * Z)
     footprint = D * D / (f * cam_height) + 1e-3        # м на пиксель вдоль дальности
     waves = np.zeros_like(D)
-    for scale, amp in [(1.5, 0.5), (4.0, 0.8), (12.0, 1.0), (35.0, 0.7)]:
+    for scale, amp, direction in WAVES:
+        sx, sz = _wave_shift(scale, direction, wave_t)
         w = np.clip(scale / (2.5 * footprint) - 1.0, 0.0, 1.0)
-        waves += amp * w * (_sample(tex_wave, X / (3.0 * scale), Z / scale) - 0.5)
+        waves += amp * w * (_sample(tex_wave, (X - sx) / (3.0 * scale), (Z - sz) / scale) - 0.5)
     fres = np.exp(-np.clip(-elev, 0, None) / 0.04)[..., None]   # отражение неба у горизонта
     sea_dark = np.array([88, 70, 42], np.float32)
     sea_far = np.array([170, 160, 145], np.float32)
     sea_col = sea_dark * (1 - fres) + sea_far * fres
-    sea_col = sea_col + 38.0 * waves[..., None] * (1 - 0.7 * fres)
+    sea_col = sea_col + 38.0 * wave_gain * waves[..., None] * (1 - 0.7 * fres)
     img[sea] = sea_col[sea]
 
     # --- суда: вертикальные щиты корпуса и надстройки, от дальних к ближним ---
@@ -116,7 +132,7 @@ def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta
         img[cabin] = (225, 228, 230)
 
     # --- дымка у горизонта ---
-    haze = np.exp(-np.abs(elev) / (0.012 + 0.06 * fog))[..., None] * (0.35 + 0.55 * fog)
+    haze = np.exp(-np.abs(elev) / (0.012 + 0.06 * fog))[..., None] * min(0.35 + 0.55 * fog, 1.0)
     img = img * (1 - haze) + np.array([210, 205, 195], np.float32) * haze
 
     if ss > 1:

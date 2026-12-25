@@ -18,8 +18,12 @@ class EccResult:
 def ecc_euclidean(template_gray: np.ndarray, input_gray: np.ndarray,
                   input_mask: np.ndarray | None = None,
                   scales: tuple[float, ...] = (0.125, 0.25, 0.5),
-                  max_iter: int = 200, eps: float = 1e-6) -> EccResult:
+                  max_iter: int = 200, eps: float = 1e-6, mask_margin: int = 1) -> EccResult:
     """П. 5.4. ECC [22] с пирамидой «грубо → точно».
+
+    mask_margin — на сколько пикселей каждого масштаба сузить маску. ECC сам размывает кадры ядром
+    5×5, и чернота за границей маски просачивается внутрь. Если чёрные углы есть и у эталона,
+    1 px мало: в цепочке кадров при качке это уводит крен.
 
     Ищется W такая, что input(W·x) ≈ template(x), W = [[cos a, −sin a, t_u], [sin a, cos a, t_v]].
     """
@@ -32,7 +36,7 @@ def ecc_euclidean(template_gray: np.ndarray, input_gray: np.ndarray,
         m = None
         if input_mask is not None:
             m = cv2.resize(input_mask, (t.shape[1], t.shape[0]), interpolation=cv2.INTER_NEAREST)
-            m = cv2.erode(m, np.ones((3, 3), np.uint8))
+            m = cv2.erode(m, np.ones((2 * mask_margin + 1,) * 2, np.uint8))
         Ws = W.copy()
         Ws[:, 2] *= s
         try:

@@ -14,6 +14,9 @@ from .geometry import homography
 from .horizon import HorizonParams, HorizonResult, corrections_from_horizon, detect_horizon, to_gray
 from .warp import normalize_frame
 
+ECC_FINE_WIDTH = 960      # ширина кадра на самом точном масштабе ECC, px
+ECC_MASK_MARGIN = 4       # сужение маски на каждом масштабе, px
+
 
 @dataclass
 class NormalizedFrame:
@@ -67,7 +70,11 @@ def refine_by_ecc(frame: NormalizedFrame, template: NormalizedFrame, K: np.ndarr
     """
     # чёрные углы есть у обоих кадров; кадры почти совмещены, поэтому хватает пересечения масок
     common = cv2.bitwise_and(frame.mask, template.mask)
-    e = ecc_euclidean(to_gray(template.image), to_gray(frame.image), common)
+    # Ошибка угла обратно пропорциональна ширине кадра на точном масштабе: у 320 px ≈ 0.02° на шаг,
+    # у 640 px ≈ 0.006°, а в цепочке она накапливается. Кадр 1920 px даёт масштабы 1/8, 1/4, 1/2.
+    fine = min(1.0, ECC_FINE_WIDTH / frame.image.shape[1])
+    e = ecc_euclidean(to_gray(template.image), to_gray(frame.image), common,
+                      scales=(fine / 4, fine / 2, fine), mask_margin=ECC_MASK_MARGIN)
     if not e.ok:
         return Correction("ecc", False, reason=e.reason)
     d_phi, d_theta, _, _ = corrections_from_ecc(e.warp, K)
