@@ -60,13 +60,14 @@ def _sample(tex: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta: float = 0.0,
                  cam_height: float = 15.0, boats: list[Boat] | None = None, seed: int = 7, noise_seed: int = 0,
                  noise_sigma: float = 2.0, fog: float = 0.0, supersample: int = 2,
-                 wave_t: float = 0.0, wave_gain: float = 1.0) -> np.ndarray:
+                 wave_t: float = 0.0, wave_gain: float = 1.0, R_bc: np.ndarray | None = None) -> np.ndarray:
     """Кадр морской сцены (BGR uint8) для камеры с креном φ и дифферентом θ (радианы).
 
     seed — зерно сцены (облака, волны), noise_seed — зерно шума матрицы.
     fog — дымка у горизонта: 0 — ясно, при 1 контраст «небо — море» падает в несколько раз,
     при 1.5 и больше горизонт закрыт полностью. wave_t — время, с: волны бегут.
     wave_gain — контраст волн; при 1 они слабее, чем на реальных кадрах, в 3–5 раз.
+    R_bc — установка камеры относительно судна; φ, θ — углы судна.
     """
     boats = DEFAULT_BOATS if boats is None else boats
     rng = np.random.default_rng(seed)
@@ -81,7 +82,7 @@ def render_scene(width: int, height: int, K: np.ndarray, phi: float = 0.0, theta
     Kinv = np.linalg.inv(K)
     dc = np.stack([u, v, np.ones_like(u)], axis=-1) @ Kinv.T.astype(np.float32)
     # Луч в системе виртуальной (горизонтальной) камеры: d_v = R_corr · d_c
-    dv = dc @ r_corr(phi, theta).T.astype(np.float32)
+    dv = dc @ r_corr(phi, theta, R_bc).T.astype(np.float32)
     x, y, z = dv[..., 0], dv[..., 1], dv[..., 2]
     horiz = np.sqrt(x * x + z * z) + 1e-9
     elev = np.arctan2(-y, horiz)                       # > 0 — выше горизонта

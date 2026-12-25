@@ -53,7 +53,7 @@ def test_waves_change_with_time():
 def test_written_sequence_is_readable(tmp_path):
     out = tmp_path / "последовательность"
     write_sequence(SMALL, out)
-    saved = list(ImageFolderSource(out / "frames", timestamps=out / "timestamps.csv"))
+    saved = list(ImageFolderSource(out / "frames", timestamps=out / "frames.csv"))
     direct = list(SyntheticSource(SMALL))
     assert len(saved) == len(direct) == 10
     assert all(np.array_equal(a.image, b.image) and abs(a.t - b.t) < 1e-6 for a, b in zip(saved, direct))

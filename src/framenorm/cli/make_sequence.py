@@ -51,9 +51,8 @@ def main(argv=None) -> int:
     write_sequence(spec, a.out)
     o = a.out.rstrip("/\\")
     print(f"Кадров: {spec.n_frames}. Папка: {Path(a.out).resolve()}")
-    base = f"python normalize_sequence.py {o}/frames --timestamps {o}/timestamps.csv --config {o}/config.yaml --truth {o}/truth.csv"
-    print(f"С AHRS:       {base} --ahrs {o}/ahrs.csv --out out/{Path(o).name}_ahrs")
-    print(f"Только кадры: {base} --out out/{Path(o).name}_image")
+    print(f"С AHRS:       python normalize_sequence.py {o} --out out/{Path(o).name}_ahrs")
+    print(f"Только кадры: python normalize_sequence.py {o} --no-ahrs --out out/{Path(o).name}_image")
     return 0
 
 

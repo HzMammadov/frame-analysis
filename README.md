@@ -21,16 +21,16 @@ python -m pytest -q
 
 ```
 python make_sequence.py --duration 16 --fps 10 --fog 5 12 --out sequences/fog
-python normalize_sequence.py sequences/fog/frames --timestamps sequences/fog/timestamps.csv --config sequences/fog/config.yaml --ahrs sequences/fog/ahrs.csv --truth sequences/fog/truth.csv --out out/fog_ahrs
+python normalize_sequence.py sequences/fog --out out/fog_ahrs
 ```
 
-Первая команда создаёт кадры с известной качкой и отрезком густой дымки, вторая их нормализует. Без `--ahrs` углы оцениваются только по изображению.
+Первая команда создаёт набор данных: кадры с известной качкой и отрезком густой дымки, запись AHRS, истинные углы и параметры камеры. Вторая его нормализует. С `--no-ahrs` углы оцениваются только по изображению.
 
 ## Команды
 
 | Команда | Что делает |
 |---|---|
-| `normalize_sequence.py` | последовательность: папка с кадрами, видео или один кадр |
+| `normalize_sequence.py` | последовательность: набор данных, папка с кадрами, видео или один кадр |
 | `normalize_pair.py` | эталон и кадр либо один кадр без эталона |
 | `extract_frames.py` | кадры из видео и файл меток времени |
 | `make_sequence.py` | синтетическая последовательность с AHRS и истинными углами |
@@ -56,6 +56,10 @@ python normalize_pair.py level.png frame.png --roll 8.3 --pitch 2.7 --f 1000
 Для своей камеры обязательно укажите `camera.f_px` из калибровки. При неверном f горизонт всё равно выровняется, но углы и смещение AHRS будут оценены неверно.
 
 ## Входные файлы
+
+**Набор данных** — папка единого формата: `frames/`, `frames.csv`, `camera.yaml` и, если есть, `ahrs.csv`, `truth.csv`, `horizon_gt.csv`, `meta.json`. Камера, время и сдвиг часов берутся из его файлов, остальное — из конфигурации. Описание — в [docs/TEST_PLAN.md](docs/TEST_PLAN.md), п. 2, и в [dataset.py](src/framenorm/inputs/dataset.py).
+
+**Камера наклонена или развёрнута** относительно судна или прибора: задайте `camera.r_bc` (в наборе — `R_bc`), поворот из осей камеры в оси судна. Прибавлять углы установки к углам AHRS можно, только если камера не развёрнута по курсу.
 
 **AHRS**, CSV: `t,roll,pitch` и необязательные `yaw,p,q,r,ax,ay,az,v_log`. Время в секундах, должно возрастать.
 

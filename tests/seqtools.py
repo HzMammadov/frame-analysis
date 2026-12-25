@@ -25,7 +25,7 @@ def _frame(spec: SequenceSpec, index: int):
 def frames(spec: SequenceSpec, indices=None) -> list:
     """Кадры последовательности (все или с номерами indices). Одинаковые кадры общие для разных тестов."""
     plain = SequenceSpec(width=spec.width, height=spec.height, fps=spec.fps, wave_gain=spec.wave_gain,
-                         pitch_mean_deg=spec.pitch_mean_deg)
+                         pitch_mean_deg=spec.pitch_mean_deg, mount_deg=spec.mount_deg)
     return [_frame(replace(plain, base_fog=round(spec.fog_at(i / spec.fps), 6)), i)
             for i in (range(spec.n_frames) if indices is None else indices)]
 
@@ -46,6 +46,7 @@ def config(spec: SequenceSpec, **reserve) -> Config:
     """Конфигурация по умолчанию для сцены; reserve — явные пределы резерва ECC."""
     cfg = Config()
     cfg.camera.f_px = float(spec.K[0, 0])
+    cfg.camera.r_bc = [] if spec.R_bc is None else spec.R_bc.ravel().tolist()
     cfg.reserve = replace(cfg.reserve, **reserve)
     return cfg
 

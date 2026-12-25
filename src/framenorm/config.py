@@ -25,9 +25,14 @@ class CameraConfig:
     cy_px: float | None = None
     distortion: list[float] = field(default_factory=list)   # k1, k2, p1, p2[, k3]; пусто — дисторсии нет
     height_m: float = 0.0                # высота камеры над водой; 0 — без поправки на понижение
+    r_bc: list[float] = field(default_factory=list)   # поворот камера → судно, 3×3 по строкам; пусто — камера смотрит в нос ровно
 
     def matrix(self, width: int, height: int) -> np.ndarray:
         return camera_matrix(width, height, self.f_px, self.cx_px, self.cy_px)
+
+    def mount(self) -> np.ndarray | None:
+        """Матрица R_bc или None, если установка не задана."""
+        return np.array(self.r_bc).reshape(3, 3) if self.r_bc else None
 
     def v0(self, K: np.ndarray) -> float:
         return horizon_row(K, self.height_m)
@@ -113,7 +118,11 @@ class Config:
         c, a, f, h, r, i = self.camera, self.ahrs, self.filter, self.horizon, self.reserve, self.image_only
         need(c.f_px is None or c.f_px > 0, "camera.f_px должно быть больше 0")
         need(c.height_m >= 0, "camera.height_m не может быть отрицательной")
-        need(len(c.distortion) in (0, 4, 5, 8), "camera.distortion: нужно 4, 5 или 8 коэффициентов OpenCV")
+        need(len(c.distortion) in (0, 4, 5, 8, 12, 14), "camera.distortion: нужно 4, 5, 8, 12 или 14 коэффициентов OpenCV")
+        need(len(c.r_bc) in (0, 9), "camera.r_bc: нужна матрица 3×3")
+        R = c.mount()
+        need(R is None or (np.allclose(R @ R.T, np.eye(3), atol=1e-4) and np.linalg.det(R) > 0),
+             "camera.r_bc: это не матрица поворота")
         need(a.units in ("deg", "rad"), "ahrs.units: deg или rad")
         need(a.sign_roll in (1, -1) and a.sign_pitch in (1, -1), "ahrs.sign_roll и ahrs.sign_pitch: 1 или -1")
         need(a.max_gap_s > 0, "ahrs.max_gap_s должно быть больше 0")
@@ -142,7 +151,7 @@ def _convert(value, current, name: str):
                 raise TypeError
             return int(value)
         if isinstance(current, list):
-            return [float(x) for x in (value or [])]
+            return [float(x) for x in np.ravel(value if value is not None else [])]
         if isinstance(current, str):
             return str(value)
         if value is None:
@@ -173,10 +182,10 @@ def _fill(obj, data, prefix: str = "") -> None:
             setattr(obj, key, _convert(value, current, full))
 
 
-def load_config(path=None, overrides: dict | None = None) -> Config:
-    """Читает YAML и применяет переопределения из командной строки.
+def load_config(path=None, overrides: dict | None = None, dataset: dict | None = None) -> Config:
+    """Читает YAML, затем применяет параметры набора данных и переопределения из командной строки.
 
-    overrides — {"camera.f_px": 900, …}; значения None пропускаются (аргумент не задан).
+    overrides и dataset — {"camera.f_px": 900, …}; значения None пропускаются (аргумент не задан).
     """
     cfg = Config()
     if path is not None:
@@ -187,7 +196,7 @@ def load_config(path=None, overrides: dict | None = None) -> Config:
             _fill(cfg, yaml.safe_load(p.read_text(encoding="utf-8-sig")))
         except yaml.YAMLError as e:
             raise ConfigError(f"{p}: ошибка YAML: {e}") from None
-    for name, value in (overrides or {}).items():
+    for name, value in [*(dataset or {}).items(), *(overrides or {}).items()]:
         if value is not None:
             section, key = name.split(".")
             _fill(cfg, {section: {key: value}})

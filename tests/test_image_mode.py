@@ -135,3 +135,12 @@ def test_sparse_frames_use_full_search():
     res = run(BASE, pick=slice(None, None, 10))
     assert order(res) == ["horizon"]
     assert np.abs(errors_deg(BASE, res)).max() < FRAME_TOL
+
+
+def test_tilted_camera_without_ahrs():
+    """R_bc задана, AHRS нет: углы по горизонту — углы судна, а не камеры."""
+    spec = replace(BASE, duration_s=1.5, mount_deg=(4.0, -5.0, 8.0))
+    est = ImageEstimator(spec.K, config(spec))
+    results = [est.process(f) for f in frames(spec)]
+    assert order(results) == ["horizon"]
+    assert np.abs(errors_deg(spec, results)).max() < FRAME_TOL

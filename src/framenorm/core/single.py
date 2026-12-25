@@ -42,9 +42,9 @@ class Correction:
 
 
 def normalize_by_angles(img: np.ndarray, phi: float, theta: float, K: np.ndarray,
-                        src_mask: np.ndarray | None = None) -> NormalizedFrame:
-    """(11), (14), пп. 4.2, 4.5. Нормализация кадра по заданным углам, рад."""
-    H = homography(phi, theta, K)
+                        src_mask: np.ndarray | None = None, R_bc: np.ndarray | None = None) -> NormalizedFrame:
+    """(11), (14), пп. 4.2, 4.5. Нормализация кадра по заданным углам, рад. R_bc — установка камеры."""
+    H = homography(phi, theta, K, R_bc)
     image, mask = normalize_frame(img, H, src_mask=src_mask)
     return NormalizedFrame(image, mask, H, phi, theta)
 

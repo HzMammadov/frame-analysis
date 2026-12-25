@@ -41,9 +41,23 @@ def r_trunc(phi: float, theta: float) -> np.ndarray:
     return rot_y(theta) @ rot_x(phi)
 
 
-def r_corr(phi: float, theta: float) -> np.ndarray:
-    """(12), п. 4.3. Поворот реальной камеры в виртуальную: R_corr = M·R(φ,θ)·Mᵀ."""
-    return M_BC @ r_trunc(phi, theta) @ M_BC.T
+def r_corr(phi: float, theta: float, R_bc: np.ndarray | None = None) -> np.ndarray:
+    """(12), п. 4.3. Поворот реальной камеры в виртуальную: R_corr = M·R(φ,θ)·R_bc.
+
+    R_bc — установка камеры: поворот из осей камеры в оси судна (или прибора, если углы даёт AHRS).
+    По умолчанию R_bc = Mᵀ, камера смотрит в нос без наклона, и это формула (12).
+    """
+    return M_BC @ r_trunc(phi, theta) @ (M_BC.T if R_bc is None else R_bc)
+
+
+def mount_rotation(phi0: float, theta0: float, psi0: float = 0.0) -> np.ndarray:
+    """R_bc камеры, повёрнутой относительно судна на φ₀, θ₀, ψ₀ (порядок Z–Y–X, как в (1)).
+
+    φ₀, θ₀ — крен и дифферент камеры, когда судно стоит ровно. Прибавка их к φ, θ вместо поворота
+    при ψ₀ = 0 ошибается меньше чем на 0.1° (θ₀·sin φ уходит в курс камеры), а при развороте
+    по курсу — на ~ψ₀·sin φ в дифференте.
+    """
+    return r_wb(phi0, theta0, psi0) @ M_BC.T
 
 
 def camera_matrix(width: int, height: int, f: float | None = None,
@@ -59,16 +73,16 @@ def camera_matrix(width: int, height: int, f: float | None = None,
     return np.array([[f, 0.0, cx], [0.0, f, cy], [0.0, 0.0, 1.0]])
 
 
-def homography(phi: float, theta: float, K: np.ndarray) -> np.ndarray:
+def homography(phi: float, theta: float, K: np.ndarray, R_bc: np.ndarray | None = None) -> np.ndarray:
     """(11), п. 4.2. H = K·R_corr·K⁻¹, нормировка h33 = 1. Переводит пиксель исходного кадра
-    в пиксель нормализованного: p' ∝ H·p."""
-    H = K @ r_corr(phi, theta) @ np.linalg.inv(K)
+    в пиксель нормализованного: p' ∝ H·p. R_bc — установка камеры, см. r_corr."""
+    H = K @ r_corr(phi, theta, R_bc) @ np.linalg.inv(K)
     return H / H[2, 2]
 
 
-def homography_inv(phi: float, theta: float, K: np.ndarray) -> np.ndarray:
+def homography_inv(phi: float, theta: float, K: np.ndarray, R_bc: np.ndarray | None = None) -> np.ndarray:
     """(13), п. 4.3. H⁻¹ = K·R_corrᵀ·K⁻¹ без численного обращения матрицы поворота."""
-    Hi = K @ r_corr(phi, theta).T @ np.linalg.inv(K)
+    Hi = K @ r_corr(phi, theta, R_bc).T @ np.linalg.inv(K)
     return Hi / Hi[2, 2]
 
 

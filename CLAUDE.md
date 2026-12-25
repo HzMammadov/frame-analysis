@@ -27,6 +27,7 @@ pip install -e .[test]
 python -m pytest -q
 python -m pytest -q tests/test_geometry.py     # один файл
 python make_sequence.py --out sequences/demo   # синтетика; печатает готовые команды для следующего шага
+python normalize_sequence.py <набор> [--no-ahrs] --out out/x      # камера, время и AHRS — из файлов набора
 python normalize_sequence.py <кадры> [--ahrs ahrs.csv] [--config c.yaml] --out out/x
 python normalize_pair.py [эталон] <кадр> [--roll --pitch]
 ```
@@ -36,6 +37,8 @@ python normalize_pair.py [эталон] <кадр> [--roll --pitch]
 ## Решения, которые нельзя потерять
 
 **Знак.** Поправка (16) равна «истинный угол − использованный». Измерение смещения AHRS — z = b̂ − Δ, а не Δ (ошибка документа, п. 6.1 TASK.md).
+
+**Установка камеры.** R_corr = M·R(φ,θ)·R_bc, по умолчанию R_bc = Mᵀ — это формула (12). Поправки (16) и (19) от R_bc не зависят: их измеряют в нормализованном кадре. Установку задавать поворотом (`camera.r_bc`), а не прибавкой к углам: при развороте камеры по курсу на ψ₀ прибавка ошибается в дифференте на ~ψ₀·sin φ, и b̂ этого не поглощает.
 
 **Режим с AHRS**
 - Один warp на кадр: кадр k строится по φ_AHRS − b̂_{k−1} + c_{k−1}, b̂_k идёт в кадр k+1. В журнале угол, по которому построен кадр, и b̂_k после обновления.

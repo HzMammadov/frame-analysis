@@ -25,8 +25,8 @@ def data(tmp_path_factory):
 
 
 def _run(data, out, *extra):
-    return normalize_sequence.main([str(data / "frames"), "--timestamps", str(data / "timestamps.csv"),
-                                    "--config", str(data / "config.yaml"), "--out", str(out), *extra])
+    """Набор читается напрямую; без --ahrs в extra — режим по кадрам."""
+    return normalize_sequence.main([str(data), "--out", str(out), *([] if "--ahrs" in extra else ["--no-ahrs"]), *extra])
 
 
 def _journal(out):
@@ -42,7 +42,7 @@ def _limits(out):
 
 def test_sequence_with_ahrs(data, tmp_path, capsys):
     out = tmp_path / "результат"
-    assert _run(data, out, "--ahrs", str(data / "short.csv"), "--truth", str(data / "truth.csv"), "--save-masks") == 0
+    assert _run(data, out, "--ahrs", str(data / "short.csv"), "--save-masks") == 0
     rows = _journal(out)
     assert [r["status"] for r in rows] == ["horizon"] * 6 + ["failed"] * 2
     # угол кадра — по b̂ прошлого кадра

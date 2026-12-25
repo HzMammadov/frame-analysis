@@ -4,8 +4,10 @@ import numpy as np
 import pytest
 
 from framenorm.cli import extract_frames
-from framenorm.config import AhrsConfig
+from framenorm.config import AhrsConfig, load_config
+from framenorm.core.geometry import mount_rotation
 from framenorm.inputs.ahrs import AhrsError, CsvAhrsSource
+from framenorm.inputs.dataset import DatasetError, is_dataset, open_dataset, write_dataset
 from framenorm.inputs.frames import FrameSourceError, ImageFolderSource, VideoSource, open_frames
 from framenorm.inputs.imageio import write_image
 
@@ -124,3 +126,31 @@ def test_extract_frames(video, tmp_path):
     frames = list(ImageFolderSource(out, timestamps=out / "timestamps.csv"))
     assert [f.name for f in frames] == ["frame_000003.png", "frame_000006.png", "frame_000009.png"]
     assert [f.t for f in frames] == pytest.approx([0.15, 0.30, 0.45])
+
+
+def test_dataset_format(tmp_path):
+    """Набор единого формата читается напрямую: камера, R_bc, сдвиг времени, разметка горизонта."""
+    root, R = tmp_path / "набор", mount_rotation(0.02, -0.08)
+    write_dataset(root, ["a.png", "b.png"], [0.0, 0.1],
+                  {"width": 30, "height": 20, "f": 50.0, "cx": 14.0, "cy": 9.0, "dist": [], "cam_height": 0.7, "R_bc": R.tolist()},
+                  {"time_shift_s": 0.05}, ahrs={"t": [0.0, 0.1], "roll": [1.0, 2.0], "pitch": [0.0, 0.0]},
+                  horizon_gt={"b.png": (9.5, -1.0)})
+    for n in ("a.png", "b.png"):
+        write_image(root / "frames" / n, np.zeros((20, 30, 3), np.uint8))
+    assert is_dataset(root) and not is_dataset(root / "frames")
+    ds = open_dataset(root)
+    cfg = load_config(None, {"camera.height_m": 2.0}, ds.parameters())
+    assert np.allclose(cfg.camera.mount(), R) and cfg.camera.matrix(*ds.size)[0].tolist() == [50.0, 0.0, 14.0]
+    assert cfg.ahrs.time_shift_s == 0.05 and cfg.camera.height_m == 2.0           # командная строка важнее набора
+    assert [(f.name, f.t) for f in ds.frames] == [("a.png", 0.0), ("b.png", 0.1)]
+    assert ds.horizon_gt() == {"b.png": (9.5, -1.0)} and ds.truth is None
+    assert _deg(CsvAhrsSource(ds.ahrs, cfg.ahrs).sample(0.05)) == [1.0, 0.0]
+
+
+@pytest.mark.parametrize("text, message", [("width: 30\nheight: 20\n", "f должно"), ("focal: 1\n", "focal"), ("[", "YAML")])
+def test_bad_dataset_is_explained(tmp_path, text, message):
+    write_dataset(tmp_path, ["a.png"], [0.0], {}, {})
+    write_image(tmp_path / "frames" / "a.png", np.zeros((20, 30, 3), np.uint8))
+    (tmp_path / "camera.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(DatasetError, match=message):
+        open_dataset(tmp_path)

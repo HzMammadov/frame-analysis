@@ -80,6 +80,7 @@ class AhrsEstimator:
 
     def __init__(self, K: np.ndarray, cfg: Config, source: AhrsSource, src_mask: np.ndarray | None = None):
         self.K, self.cfg, self.source, self.src_mask = K, cfg, source, src_mask
+        self.R_bc = cfg.camera.mount()
         self.v0, self.gamma0 = cfg.camera.v0(K), 0.0      # нормаль задаёт AHRS, эталон не нужен
         self.delta_z = cfg.horizon.delta_z(K)
         f = cfg.filter
@@ -170,7 +171,7 @@ class AhrsEstimator:
         a = -self.bias + self._c
         res.angles = res.ahrs + a
         res.jump, self._pending_jump = self._pending_jump, np.zeros(2)
-        nf = res.frame = normalize_by_angles(frame.image, *res.angles, self.K, self.src_mask)
+        nf = res.frame = normalize_by_angles(frame.image, *res.angles, self.K, self.src_mask, self.R_bc)
 
         hz = refine_by_horizon(nf, self.v0, self.gamma0, self.K, self._strobe(nf.image.shape[1]), self.cfg.horizon)
         captured, note = None, ""
@@ -222,7 +223,7 @@ class ImageEstimator:
 
     def __init__(self, K: np.ndarray, cfg: Config, reference: np.ndarray | None = None,
                  src_mask: np.ndarray | None = None):
-        self.K, self.cfg, self.src_mask = K, cfg, src_mask
+        self.K, self.cfg, self.src_mask, self.R_bc = K, cfg, src_mask, cfg.camera.mount()
         self.delta_z = cfg.horizon.delta_z(K)
         self._axes = _axes_mask(cfg.reserve.ecc_axes_image)
         self._hold_pitch = cfg.reserve.ecc_axes_image == "roll"
@@ -274,7 +275,7 @@ class ImageEstimator:
         p = self.cfg.image_only
         angles, last = start, None
         for k in range(p.max_iter):
-            nf = normalize_by_angles(image, *angles, self.K, self.src_mask)
+            nf = normalize_by_angles(image, *angles, self.K, self.src_mask, self.R_bc)
             m = measure(nf, k)
             if not m.valid:
                 if last is not None:
@@ -283,7 +284,7 @@ class ImageEstimator:
             if max(abs(m.d_phi), abs(m.d_theta)) < np.radians(p.tol_deg):
                 return nf, m
             angles, last = angles + (m.d_phi, m.d_theta), m
-        return normalize_by_angles(image, *angles, self.K, self.src_mask), last
+        return normalize_by_angles(image, *angles, self.K, self.src_mask, self.R_bc), last
 
     def _by_horizon(self, image, start, full: bool):
         return self._iterate(image, start, lambda nf, k: refine_by_horizon(
@@ -305,7 +306,7 @@ class ImageEstimator:
             mean = self._pitch_mean.value
             start = np.array([start[0], mean])
             if prev.theta != mean:
-                prev = normalize_by_angles(self._prev_image, prev.phi, mean, self.K, self.src_mask)
+                prev = normalize_by_angles(self._prev_image, prev.phi, mean, self.K, self.src_mask, self.R_bc)
 
         def measure(nf, _):
             m = refine_by_ecc(nf, prev, self.K, self.cfg.reserve.min_cc, step)

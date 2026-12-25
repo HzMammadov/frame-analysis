@@ -7,11 +7,11 @@ from seqtools import BASE, FRAME_TOL, MEAN_TOL, ahrs_source, config, errors_deg,
 
 from framenorm.config import Config
 from framenorm.core.geometry import camera_matrix
-from framenorm.inputs.ahrs import AhrsSample
+from framenorm.inputs.ahrs import AhrsSample, ArrayAhrsSource
 from framenorm.inputs.bias_filter import BiasFilter
 from framenorm.inputs.estimator import AhrsEstimator
 from framenorm.inputs.report import journal_row, summarize
-from framenorm.synth.sequence import true_angles_deg, true_bias_deg
+from framenorm.synth.sequence import ahrs_series_deg, true_angles_deg, true_bias_deg
 
 d = np.radians
 
@@ -251,3 +251,30 @@ def test_horizon_outside_first_strobe_is_captured():
     assert order(res) == ["ahrs_only", "horizon"]
     assert next(r.t for r in res if r.status == "horizon") == pytest.approx(2.4)       # 2 с + 3 кадра
     assert np.degrees(est.bias[1]) == pytest.approx(9.0, abs=2 * MEAN_TOL)
+
+
+# --- камера наклонена относительно судна ---
+
+TILTED = replace(BASE, duration_s=3.0, mount_deg=(4.0, -5.0, 8.0))
+
+
+def test_tilted_camera_with_known_mount():
+    """R_bc задана: углы судна восстанавливаются так же точно, как у ровной камеры."""
+    results, _ = run(TILTED)
+    assert order(results) == ["horizon"]
+    e = errors_deg(TILTED, results)[10:]
+    assert np.abs(e.mean(axis=0)).max() < MEAN_TOL and np.abs(e).max() < FRAME_TOL
+
+
+def test_added_mount_angles_are_worse_than_rotation():
+    """Прибавка φ₀, θ₀ к углам AHRS вместо R_bc: разворот камеры по курсу даёт ошибку дифферента
+    ~ψ₀·sin φ, которую постоянное смещение b̂ не поглощает."""
+    cfg = config(TILTED)
+    cfg.camera.r_bc = []
+    t, roll, pitch = ahrs_series_deg(TILTED)
+    source = ArrayAhrsSource(t, d(roll + 4.0), d(pitch - 5.0))
+    est = AhrsEstimator(TILTED.K, cfg, source)
+    added = [est.process(f) for f in frames(TILTED)]
+    seen = lambda rs: np.ptp([(r.v_u - TILTED.K[1, 2]) / TILTED.K[1, 1] for r in rs[10:] if r.status == "horizon"])
+    known, _ = run(TILTED)
+    assert np.degrees(seen(added)) > 0.8 > 4 * np.degrees(seen(known))

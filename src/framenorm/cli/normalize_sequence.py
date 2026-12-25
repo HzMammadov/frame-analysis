@@ -1,6 +1,7 @@
-"""Нормализация последовательности кадров: папка с картинками, видео или один кадр.
+"""Нормализация последовательности кадров: набор данных, папка с картинками, видео или один кадр.
 
 Примеры:
+  python normalize_sequence.py sequences/demo --out out/demo                # набор: камера, время и AHRS из его файлов
   python normalize_sequence.py frames --timestamps frames/timestamps.csv --ahrs ahrs.csv --config my.yaml --out out/run1
   python normalize_sequence.py video.avi --ahrs ahrs.csv --time-shift 0.12 --video
   python normalize_sequence.py frames --fps 25 --reference level.png        # без AHRS
@@ -18,6 +19,7 @@ import numpy as np
 from ..config import ConfigError, load_config
 from ..core.distortion import undistort, undistort_maps
 from ..inputs.ahrs import AhrsError, ArrayAhrsSource, CsvAhrsSource, read_columns
+from ..inputs.dataset import DatasetError, is_dataset, open_dataset
 from ..inputs.estimator import FAILED, AhrsEstimator, ImageEstimator, NoReferenceHorizonError
 from ..inputs.frames import FrameSourceError, ImageFolderSource, VideoSource, open_frames
 from ..inputs.imageio import ImageIOError, read_image
@@ -25,13 +27,14 @@ from ..inputs.plots import plot_errors, plot_sequence
 from ..inputs.report import OutputError, SequenceWriter, summarize, write_summary
 from ..inputs.sequence import frame_rate, process_sequence
 
-USER_ERRORS = (ConfigError, FrameSourceError, AhrsError, ImageIOError, OutputError, NoReferenceHorizonError)
+USER_ERRORS = (ConfigError, DatasetError, FrameSourceError, AhrsError, ImageIOError, OutputError, NoReferenceHorizonError)
 
 
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Нормализация последовательности кадров (разд. 4–5 документа)")
-    ap.add_argument("frames", help="папка с картинками, видеофайл или одна картинка")
+    ap.add_argument("frames", help="набор данных (inputs/dataset.py), папка с картинками, видеофайл или одна картинка")
     ap.add_argument("--ahrs", help="CSV с углами: t,roll,pitch. Без него углы оцениваются по изображению")
+    ap.add_argument("--no-ahrs", action="store_true", help="для набора данных: не использовать его ahrs.csv")
     ap.add_argument("--reference", help="эталонный кадр (только без --ahrs): его горизонт задаёт v₀ и γ₀")
     ap.add_argument("--config", help="YAML-конфигурация (configs/example.yaml); аргументы командной строки важнее")
     ap.add_argument("--out", default="out/sequence", help="папка для результатов")
@@ -57,11 +60,18 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _run(a) -> int:
+    ds = open_dataset(a.frames) if is_dataset(a.frames) else None
+    if a.no_ahrs and a.ahrs:
+        raise ConfigError("--ahrs и --no-ahrs нельзя задать вместе")
+    if ds is not None:
+        a.ahrs = a.ahrs or (None if a.no_ahrs else ds.ahrs)
+        a.truth = a.truth or ds.truth
     cfg = load_config(a.config, {
         "camera.f_px": a.f, "camera.cx_px": a.cx, "camera.cy_px": a.cy, "camera.height_m": a.height,
         "ahrs.units": a.ahrs_units, "ahrs.time_shift_s": a.time_shift, "horizon.band_px": a.band,
-        "reserve.limit_ahrs_s" if a.ahrs else "reserve.limit_image_s": a.ecc_limit})
-    source = open_frames(a.frames, a.fps, a.timestamps, a.t0)
+        "reserve.limit_ahrs_s" if a.ahrs else "reserve.limit_image_s": a.ecc_limit},
+        ds.parameters() if ds else None)
+    source = open_frames(a.frames, a.fps, a.timestamps, a.t0) if ds is None else ds.frames
     ahrs = CsvAhrsSource(a.ahrs, cfg.ahrs) if a.ahrs else None
     truth_src, truth_cols = None, None
     if a.truth:
@@ -88,6 +98,8 @@ def _run(a) -> int:
         return undistort_maps(cfg.camera.matrix(*size), cfg.camera.distortion, size)
 
     def make_estimator(size):
+        if ds is not None and size != ds.size:
+            raise DatasetError(f"{ds.root}: кадры {size[0]}x{size[1]}, а в camera.yaml {ds.size[0]}x{ds.size[1]}")
         K = cfg.camera.matrix(*size)
         table = maps(size) if cfg.camera.distortion else None
         mask = None if table is None else table.mask
@@ -128,7 +140,7 @@ def _run(a) -> int:
     out = Path(a.out)
     write_summary(out / "summary.json", {
         "mode": "ahrs" if ahrs is not None else "image",
-        "source": {"frames": str(a.frames), "ahrs": a.ahrs, "reference": None if ahrs is not None else a.reference},
+        "source": {"frames": str(a.frames), "ahrs": str(a.ahrs) if a.ahrs else None, "reference": None if ahrs is not None else a.reference},
         "K": estimator.K.tolist(), "v0_px": float(estimator.v0), "gamma0_deg": float(np.degrees(estimator.gamma0)),
         "mean_time_per_frame_ms": round(mean_s * 1000, 1), **result, "config": asdict(cfg)})
     plot_sequence(out, rows, true_bias)
