@@ -78,7 +78,12 @@ class RecaptureConfig:
     """Повторный захват горизонта, ушедшего из строба (режим с AHRS)."""
     after_s: float = 2.0                 # сколько секунд горизонта нет в стробе до поиска по всему кадру
     frames: int = 3                      # сколько кадров подряд должны дать согласованную линию
-    tol_px: float = 2.0                  # разброс линии на краях кадра, px кадра (от f не зависит)
+    sigma_v_px: float = 1.5              # СКО детектора по высоте при f = 1000 px (п. 5.5), пропорционально f
+    min_tol_px: float = 2.0              # допуск на разброс линии не меньше этого, px кадра
+
+    def tol(self, K: np.ndarray) -> float:
+        """Допустимый разброс линии на краях кадра, px: 3·√2·σ_v. √2 — потому что сравниваются два измерения."""
+        return max(self.min_tol_px, 3.0 * np.sqrt(2.0) * self.sigma_v_px * K[1, 1] / 1000.0)
 
 
 @dataclass
@@ -117,8 +122,8 @@ class Config:
         need({r.ecc_axes_ahrs, r.ecc_axes_image} <= {"both", "roll"}, "reserve.ecc_axes_ahrs и ecc_axes_image: both или roll")
         need(min(r.limit_ahrs_s, r.limit_image_s) >= 0, "reserve: limit_ahrs_s и limit_image_s не могут быть отрицательными")
         rc = self.recapture
-        need(rc.after_s >= 0 and rc.frames >= 1 and rc.tol_px > 0,
-             "recapture: after_s >= 0, frames >= 1 и tol_px > 0")
+        need(rc.after_s >= 0 and rc.frames >= 1 and rc.sigma_v_px >= 0 and rc.min_tol_px > 0,
+             "recapture: after_s >= 0, frames >= 1, sigma_v_px >= 0 и min_tol_px > 0")
         need(i.max_interval_s > 0 and i.max_iter >= 1, "image_only: max_interval_s > 0 и max_iter >= 1")
         return self
 

@@ -5,9 +5,12 @@ import numpy as np
 import pytest
 from seqtools import BASE, FRAME_TOL, MEAN_TOL, ahrs_source, config, errors_deg, frames, lost_part, order
 
+from framenorm.config import Config
+from framenorm.core.geometry import camera_matrix
 from framenorm.inputs.ahrs import AhrsSample
 from framenorm.inputs.bias_filter import BiasFilter
 from framenorm.inputs.estimator import AhrsEstimator
+from framenorm.inputs.report import journal_row, summarize
 from framenorm.synth.sequence import true_angles_deg, true_bias_deg
 
 d = np.radians
@@ -207,6 +210,15 @@ def test_strobe_widens_with_filter_uncertainty():
     assert extra == pytest.approx((BASE.K[1, 1] + 0.5 * BASE.width) * np.tan(d(1.5)))
 
 
+def test_recapture_tolerance_scales_with_focal_length():
+    """3·√2·σ_v, σ_v = 1.5 px при f = 1000 px (пример 7), но не меньше 2 px."""
+    tol = lambda width: Config().recapture.tol(camera_matrix(width, width * 9 // 16))
+    assert tol(1920) == pytest.approx(6.36, abs=0.01)
+    assert tol(3840) == pytest.approx(12.73, abs=0.01)
+    assert tol(640) == pytest.approx(2.12, abs=0.01)
+    assert tol(320) == 2.0
+
+
 def test_fast_drift_in_long_fog_is_recaptured():
     """Уход 0.2°/с, дымка 10 с: смещение ушло из строба на ~2°, горизонт возвращается за несколько кадров."""
     spec = replace(BASE, duration_s=13.0, fog_interval=(1.5, 11.5), drift_deg_per_s=0.2)
@@ -219,6 +231,12 @@ def test_fast_drift_in_long_fog_is_recaptured():
     captured = next(r for r in res if "захвачен повторно" in r.reason)
     drifted = np.degrees(captured.bias - before.bias)
     assert np.all(drifted > np.degrees(np.arctan(est.delta_z / spec.K[1, 1])))         # строба не хватило бы
+    # скачок b̂ отмечен в журнале на кадре захвата и больше нигде
+    assert captured.bias_jump == pytest.approx(captured.bias - before.bias) and "переинициализирован" in captured.reason
+    assert [r.index for r in res if np.any(r.bias_jump != 0)] == [captured.index]
+    assert journal_row(captured)["b_jump_theta_deg"] == pytest.approx(drifted[1])
+    assert summarize([journal_row(r) for r in res])["filter_restarts"] == {
+        "count": 1, "max_bias_jump_deg": pytest.approx(drifted, abs=1e-3)}
     # первые два подтверждения — на двух предыдущих кадрах, дальше сразу horizon
     k = res.index(captured)
     assert [f"подтверждение {n} из 3" in r.reason for n, r in zip((1, 2), res[k - 2:k])] == [True, True]

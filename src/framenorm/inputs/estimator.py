@@ -56,6 +56,7 @@ class FrameResult:
     bias: np.ndarray = field(default_factory=_nan2)       # b̂ после обновления на этом кадре
     reserve: np.ndarray = field(default_factory=_nan2)    # c, с которым построен кадр
     jump: np.ndarray = field(default_factory=lambda: np.zeros(2))   # скачок угла из-за сброса c
+    bias_jump: np.ndarray = field(default_factory=lambda: np.zeros(2))   # скачок b̂ после переинициализации фильтра
     v_u: float = NAN
     gamma_u: float = NAN
     ecc_cc: float = NAN
@@ -92,6 +93,7 @@ class AhrsEstimator:
         self._t_horizon = NAN
         self._t_seen: float | None = None                 # последний горизонт в стробе; до него — первый кадр
         self._candidates: list[np.ndarray] = []           # смещения по линиям, найденным вне строба подряд
+        self._tol_px = cfg.recapture.tol(K)
         self._prev: NormalizedFrame | None = None
         self._prev_a = np.zeros(2)                        # поправка −b̂ + c, с которой построен прошлый кадр
 
@@ -128,14 +130,19 @@ class AhrsEstimator:
         phi, theta = np.array(self._candidates).T
         # высота линии на левом и правом краях кадра
         spread = max(np.ptp(self.K[1, 1] * theta + side * 0.5 * width * phi) for side in (-1, 1))
-        if spread > rc.tol_px:
+        if spread > self._tol_px:
             self._candidates = [z]
         if len(self._candidates) < rc.frames:
             return None, f"; горизонт виден вне строба, подтверждение {len(self._candidates)} из {rc.frames}"
-        for flt, zi in zip(self.filters, z):
-            if abs(zi - flt.b) > SIGMAS * flt.sigma:
-                flt.restart()
         return hz, ""
+
+    def _restart_filters(self, z: np.ndarray) -> np.ndarray:
+        """P = P₀ на осях, где невязка больше 3√P: прежней оценке верить нельзя. Возвращает признаки таких осей."""
+        restarted = np.array([abs(zi - f.b) > SIGMAS * f.sigma for f, zi in zip(self.filters, z)])
+        for flt, yes in zip(self.filters, restarted):
+            if yes:
+                flt.restart()
+        return restarted
 
     def process(self, frame: Frame) -> FrameResult:
         res = FrameResult(frame.index, frame.t, frame.name, FAILED, bias=self.bias)
@@ -171,9 +178,11 @@ class AhrsEstimator:
         if hz.valid or captured:
             m = captured or hz
             measured = res.angles + (m.d_phi, m.d_theta)          # истинный угол по (16)
+            z = res.ahrs - measured                               # z = b̂ − c − Δ
             before = self.bias
-            for flt, z in zip(self.filters, res.ahrs - measured):  # z = b̂ − c − Δ
-                flt.correct(z)
+            restarted = self._restart_filters(z) if captured else np.zeros(2, bool)
+            for flt, zi in zip(self.filters, z):
+                flt.correct(zi)
             self._reset_reserve()
             self._armed, self._t_horizon, self._t_seen = self.cfg.reserve.limit_ahrs_s > 0, frame.t, frame.t
             self._candidates = []
@@ -184,6 +193,10 @@ class AhrsEstimator:
                 res.status = AHRS_ONLY
                 res.reason = "горизонт захвачен повторно, b̂ со следующего кадра исправлено на ({:+.2f}°, {:+.2f}°)".format(
                     *np.degrees(self.bias - before))
+                res.bias_jump = np.where(restarted, self.bias - before, 0.0)
+                if restarted.any():
+                    axes = " и ".join(n for n, yes in zip(("крена", "дифферента"), restarted) if yes)
+                    res.reason += f"; фильтр {axes} переинициализирован"
         elif self._armed and self._prev is not None:
             e = refine_by_ecc(nf, self._prev, self.K, self.cfg.reserve.min_cc, np.arctan(self.delta_z / self.K[1, 1]))
             res.set_measurement(e)

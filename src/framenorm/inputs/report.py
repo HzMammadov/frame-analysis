@@ -13,7 +13,8 @@ from .estimator import AHRS_ONLY, ECC, HORIZON, STATUSES, FrameResult
 from .imageio import require_ascii_video_path, write_image
 
 COLUMNS = ("index", "name", "t", "phi_ahrs_deg", "theta_ahrs_deg", "b_phi_deg", "b_theta_deg", "phi_deg", "theta_deg",
-           "c_phi_deg", "c_theta_deg", "jump_phi_deg", "jump_theta_deg", "method", "status", "reason",
+           "c_phi_deg", "c_theta_deg", "jump_phi_deg", "jump_theta_deg", "b_jump_phi_deg", "b_jump_theta_deg",
+           "method", "status", "reason",
            "v_u_px", "gamma_u_deg", "ecc_cc")
 
 
@@ -23,7 +24,7 @@ class OutputError(OSError):
 
 def journal_row(r: FrameResult) -> dict:
     """Строка журнала. phi/theta — углы, по которым построен кадр; b — после обновления на этом кадре."""
-    pairs = {"ahrs": r.ahrs, "b": r.bias, "": r.angles, "c": r.reserve, "jump": r.jump}
+    pairs = {"ahrs": r.ahrs, "b": r.bias, "": r.angles, "c": r.reserve, "jump": r.jump, "b_jump": r.bias_jump}
     row = {"index": r.index, "name": r.name, "t": r.t, "method": r.method, "status": r.status, "reason": r.reason,
            "v_u_px": r.v_u, "gamma_u_deg": float(np.degrees(r.gamma_u)), "ecc_cc": r.ecc_cc}
     for key, pair in pairs.items():
@@ -115,7 +116,7 @@ def summarize(rows: list[dict], truth: np.ndarray | None = None) -> dict:
     """Сводка по журналу. truth — истинные углы N×2, градусы, если известны. Пары — [крен, дифферент]."""
     n = len(rows)
     counts = {s: sum(r["status"] == s for r in rows) for s in STATUSES}
-    jumps = np.abs(pair_column(rows, "jump_{}_deg"))
+    jumps, restarts = np.abs(pair_column(rows, "jump_{}_deg")), np.abs(pair_column(rows, "b_jump_{}_deg"))
     bias = pair_column(rows, "b_{}_deg")
     segments = []
     for status, group in groupby(rows, key=lambda r: r["status"]):
@@ -129,6 +130,8 @@ def summarize(rows: list[dict], truth: np.ndarray | None = None) -> dict:
         "final_bias_deg": None if not n or np.isnan(bias[-1]).any() else bias[-1].round(4).tolist(),
         "reserve_resets": {"count": int((jumps > 0).any(axis=1).sum()),
                            "max_jump_deg": jumps.max(axis=0).round(4).tolist() if n else None},
+        "filter_restarts": {"count": int((restarts > 0).any(axis=1).sum()),
+                            "max_bias_jump_deg": restarts.max(axis=0).round(4).tolist() if n else None},
     }
     if truth is not None and n:
         error = pair_column(rows, "{}_deg") - truth

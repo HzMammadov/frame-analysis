@@ -26,7 +26,9 @@ def test_command_line_overrides_file(tmp_path):
     ("camera: {focal: 1}", "camera.focal"), ("ahrs: {units: grad}", "ahrs.units"),
     ("ahrs: {sign_roll: 0}", "sign_roll"), ("camera: {f_px: abc}", "camera.f_px"),
     ("camera: {distortion: [0.1, 0.2]}", "distortion"), ("camera: 5", "camera"), ("camera: [", "YAML"),
-    ("reserve: {limit_ahrs_s: -1}", "limit_ahrs_s"), ("reserve: {ecc_axes_ahrs: pitch}", "ecc_axes_ahrs"), ("reserve: {limit_s: 3}", "limit_ahrs_s")])
+    ("reserve: {limit_ahrs_s: -1}", "limit_ahrs_s"), ("reserve: {ecc_axes_ahrs: pitch}", "ecc_axes_ahrs"),
+    ("recapture: {min_tol_px: 0}", "min_tol_px"),
+    ("reserve: {limit_s: 3}", "limit_ahrs_s")])
 def test_bad_config_is_explained(tmp_path, text, message):
     p = tmp_path / "c.yaml"
     p.write_text(text, encoding="utf-8")
