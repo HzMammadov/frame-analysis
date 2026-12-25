@@ -1,0 +1,60 @@
+{
+  "record": {
+    "duration_s": 16.0,
+    "fps": 10.0,
+    "fog_interval_s": [
+      5.0,
+      12.0
+    ],
+    "fog_level": 1.5,
+    "seeds": [
+      7,
+      8,
+      9
+    ],
+    "pause_s": [
+      5.9,
+      5.9,
+      5.9
+    ],
+    "size": [
+      640,
+      360
+    ]
+  },
+  "threshold_deg_per_s": {
+    "phi_limit_3s": {
+      "pooled": 0.0657210821266268,
+      "by_seed": [
+        0.0861575365986367,
+        0.0719728014029061,
+        0.023890280393135704
+      ]
+    },
+    "theta_limit_3s": {
+      "pooled": null,
+      "by_seed": [
+        null,
+        null,
+        null
+      ]
+    },
+    "phi_limit_10s": {
+      "pooled": 0.06170546714942547,
+      "by_seed": [
+        0.07379990780490422,
+        0.0735662683325371,
+        0.02068965017481368
+      ]
+    },
+    "theta_limit_10s": {
+      "pooled": null,
+      "by_seed": [
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  "estimate_example_7_deg_per_s": 0.05
+}
