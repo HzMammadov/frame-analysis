@@ -37,9 +37,10 @@ class SequenceSpec:
     bias_pitch_deg: float = -0.3
     drift_deg_per_s: float = 0.002
     ahrs_noise_deg: float = 0.02
-    # дымка: отрезок [начало, конец), с
+    # дымка: отрезок [начало, конец), с; в начале густеет, в конце редеет за fog_ramp_s
     fog_interval: tuple[float, float] | None = None
     fog_level: float = 1.2
+    fog_ramp_s: float = 1.0
     base_fog: float = 0.0
     noise_sigma: float = 2.0
     wave_gain: float = 3.0               # контраст волн как на реальных кадрах
@@ -58,8 +59,13 @@ class SequenceSpec:
     def frame_times(self) -> np.ndarray:
         return np.arange(self.n_frames) / self.fps
 
-    def in_fog(self, t: float) -> bool:
-        return self.fog_interval is not None and self.fog_interval[0] <= t < self.fog_interval[1]
+    def fog_at(self, t: float) -> float:
+        """Густота дымки. Мгновенной дымка не бывает: ECC не совместил бы ясный кадр с закрытым."""
+        if self.fog_interval is None or not self.fog_interval[0] <= t < self.fog_interval[1]:
+            return self.base_fog
+        edge = min(t - self.fog_interval[0], self.fog_interval[1] - t)
+        share = 1.0 if self.fog_ramp_s <= 0 else min(1.0, edge / self.fog_ramp_s)
+        return self.base_fog + (self.fog_level - self.base_fog) * share
 
 
 def true_angles_deg(spec: SequenceSpec, t) -> tuple[np.ndarray, np.ndarray]:
@@ -92,7 +98,7 @@ def render_frame(spec: SequenceSpec, index: int) -> Frame:
     roll, pitch = true_angles_deg(spec, t)
     img = render_scene(spec.width, spec.height, spec.K, float(np.radians(roll)), float(np.radians(pitch)),
                        seed=spec.seed, noise_seed=index + 1, noise_sigma=spec.noise_sigma,
-                       fog=spec.fog_level if spec.in_fog(t) else spec.base_fog,
+                       fog=spec.fog_at(t),
                        supersample=spec.supersample, wave_t=t, wave_gain=spec.wave_gain)
     return Frame(index, t, img, f"frame_{index:06d}.png")
 

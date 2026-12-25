@@ -31,6 +31,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ahrs-drift", type=float, default=s.drift_deg_per_s, help="дрейф AHRS, градусов в секунду")
     ap.add_argument("--fog", type=float, nargs=2, metavar=("НАЧАЛО", "КОНЕЦ"), help="отрезок густой дымки, с")
     ap.add_argument("--fog-level", type=float, default=s.fog_level, help="густота дымки; от 1.18 горизонт закрыт")
+    ap.add_argument("--fog-ramp", type=float, default=s.fog_ramp_s, help="за сколько секунд дымка густеет и редеет")
     ap.add_argument("--noise", type=float, default=s.noise_sigma, help="СКО шума матрицы, уровни яркости")
     ap.add_argument("--supersample", type=int, default=s.supersample, help="сглаживание; 2 — качественнее и медленнее")
     ap.add_argument("--seed", type=int, default=s.seed)
@@ -45,7 +46,7 @@ def main(argv=None) -> int:
                         roll_amp_deg=a.roll_amp, pitch_amp_deg=a.pitch_amp, roll_period_s=a.period,
                         pitch_period_s=a.period, ahrs_rate_hz=a.ahrs_rate, bias_roll_deg=a.ahrs_bias[0],
                         bias_pitch_deg=a.ahrs_bias[1], ahrs_noise_deg=a.ahrs_noise, drift_deg_per_s=a.ahrs_drift,
-                        fog_interval=tuple(a.fog) if a.fog else None, fog_level=a.fog_level, noise_sigma=a.noise,
+                        fog_interval=tuple(a.fog) if a.fog else None, fog_level=a.fog_level, fog_ramp_s=a.fog_ramp, noise_sigma=a.noise,
                         supersample=a.supersample, seed=a.seed)
     write_sequence(spec, a.out)
     o = a.out.rstrip("/\\")

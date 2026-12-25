@@ -89,6 +89,12 @@ def test_fog_boundary_is_not_horizon(fog, visible):
         assert hz.contrast > 6.0 and "резкость" in hz.reason
 
 
+def test_wave_crest_is_not_horizon():
+    """Полностью закрытый кадр: гребень волны собирает половину столбцов, но поперёк кадра он размыт."""
+    img = render_scene(FW, FH, FK, supersample=2, noise_seed=999, wave_gain=3, fog=1.2)
+    assert not detect_horizon(to_gray(img), FK[0, 2]).valid
+
+
 def test_single_frame_without_reference():
     """Без эталона горизонт приводится к c_y. Детектор смещён на величину до ~1 px (п. 1.3 TASK.md)."""
     res = normalize_pair(None, _scene(*TRUE), FK)

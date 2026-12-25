@@ -121,7 +121,8 @@ def _contrast(gray_blur: np.ndarray, valid: np.ndarray, u: np.ndarray, v_line: n
 def _sharpness(gray: np.ndarray, valid: np.ndarray, u: np.ndarray, v_line: np.ndarray) -> float:
     """Резкость перепада: градиент профиля на линии, делённый на фоновый градиент в 6–12 px от неё.
 
-    Профиль яркости поперёк линии — медиана по столбцам. У горизонта яркость меняется на
+    Профиль яркости поперёк линии — медиана по всем столбцам, а не только по внутренним точкам
+    RANSAC: у тех пик лежит на линии по построению, и гребень волны выглядел бы резким. У горизонта яркость меняется на
     нескольких пикселях, у границы густой дымки — плавно на десятках. Контраст у них похож,
     а граница дымки уводит дифферент на ~1.3°, поэтому одного контраста мало.
 
@@ -196,7 +197,8 @@ def detect_horizon(gray: np.ndarray, cx: float, band: tuple[float, float] | None
     u_in = pts[inl, 0]
     span = (u_in.max() - u_in.min()) / w if inl.any() else 0.0
     contrast = _contrast(g, valid, u_in, a + b * (u_in - cx))
-    sharp = _sharpness(gray, valid, u_in, a + b * (u_in - cx))
+    u_all = np.arange(0, w, p.col_step, dtype=float)
+    sharp = _sharpness(gray, valid, u_all, a + b * (u_all - cx))
     res = HorizonResult(True, v_center=float(a), gamma=float(np.arctan(b)), inlier_ratio=ratio,
                         contrast=contrast, sharpness=sharp, n_points=len(pts), points=pts, inliers=inl)
     if ratio < p.min_inlier_ratio:

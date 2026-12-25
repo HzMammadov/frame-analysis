@@ -1,0 +1,75 @@
+"""Режим без AHRS: углы только по изображению."""
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from seqtools import BASE, FRAME_TOL, MEAN_TOL, config, errors_deg, frames, order
+
+from framenorm.inputs.estimator import ImageEstimator, NoReferenceHorizonError
+from framenorm.synth.scene import render_scene
+
+
+def run(spec, limit_s=10.0, reference=None, pick=slice(None), **image_only):
+    cfg = config(spec, limit_s)
+    for k, v in image_only.items():
+        setattr(cfg.image_only, k, v)
+    est = ImageEstimator(spec.K, cfg, reference)
+    return [est.process(f) for f in frames(spec)[pick]]
+
+
+def _reference(**kw):
+    return render_scene(BASE.width, BASE.height, BASE.K, supersample=2, noise_seed=999, wave_gain=3, **kw)
+
+
+@pytest.mark.parametrize("extrapolate", [True, False])
+def test_clear_sequence(extrapolate):
+    res = run(replace(BASE, duration_s=4.0), extrapolate=extrapolate)
+    assert order(res) == ["horizon"]
+    err = np.abs(errors_deg(BASE, res))
+    assert np.all(err.max(axis=0) < (0.08, FRAME_TOL))
+    assert err[:, 1].mean() < MEAN_TOL
+
+
+def test_reference_removes_detector_offset():
+    res = run(replace(BASE, duration_s=2.0), reference=_reference())
+    assert order(res) == ["horizon"]
+    assert np.abs(errors_deg(BASE, res)[:, 1].mean()) < 0.05
+
+
+def test_reference_without_horizon_stops_with_hint():
+    with pytest.raises(NoReferenceHorizonError, match="без эталона"):
+        run(BASE, reference=_reference(fog=1.2))
+
+
+def test_fog_ecc_then_failed_then_horizon():
+    spec = replace(BASE, fog_interval=(1.5, 5.0))
+    res = run(spec, limit_s=1.0)
+    assert order(res) == ["horizon", "ecc", "failed", "horizon"]
+    for r in res:
+        assert (r.frame is None) == (r.status == "failed")
+        assert r.reason or r.status == "horizon"
+    back = [r for r in res if r.t >= 5.0]
+    assert np.abs(errors_deg(spec, back)).max() < FRAME_TOL
+
+
+def test_short_fog_is_bridged_by_ecc():
+    spec = replace(BASE, fog_interval=(1.5, 4.5))
+    res = run(spec)
+    assert order(res) == ["horizon", "ecc", "horizon"]
+    fog = [r for r in res if r.status == "ecc"]
+    # ECC дрейфует: видит бегущие волны и ползущую границу дымки. Но это градус, а не размах качки
+    assert 0.1 < np.abs(errors_deg(spec, fog)).max() < 2.0
+    back = [r for r in res if r.t >= 4.5]
+    assert np.abs(errors_deg(spec, back)).max() < FRAME_TOL
+
+
+def test_first_frame_in_fog_waits_for_horizon():
+    res = run(replace(BASE, duration_s=2.0, fog_interval=(-5.0, 1.0)))
+    assert order(res) == ["failed", "horizon"]
+
+
+def test_sparse_frames_use_full_search():
+    """Интервал 1 с: крен между кадрами меняется на градусы, строб бесполезен."""
+    res = run(BASE, pick=slice(None, None, 10))
+    assert order(res) == ["horizon"]
+    assert np.abs(errors_deg(BASE, res)).max() < FRAME_TOL
