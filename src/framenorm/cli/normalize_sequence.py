@@ -51,7 +51,8 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--ahrs-units", choices=("deg", "rad"))
     g.add_argument("--time-shift", type=float, help="время камеры = время AHRS + сдвиг, с")
     g.add_argument("--band", type=float, help="полуширина строба Δz при f = 1000 px")
-    g.add_argument("--ecc-limit", type=float, help="предел резерва ECC, с; 0 — резерв выключен")
+    g.add_argument("--ecc-limit", type=float,
+                   help="предел резерва ECC для текущего режима, с; 0 — резерв выключен (по умолчанию с --ahrs 0, без него 10)")
     return ap
 
 
@@ -59,7 +60,7 @@ def _run(a) -> int:
     cfg = load_config(a.config, {
         "camera.f_px": a.f, "camera.cx_px": a.cx, "camera.cy_px": a.cy, "camera.height_m": a.height,
         "ahrs.units": a.ahrs_units, "ahrs.time_shift_s": a.time_shift, "horizon.band_px": a.band,
-        "reserve.limit_s": a.ecc_limit})
+        "reserve.limit_ahrs_s" if a.ahrs else "reserve.limit_image_s": a.ecc_limit})
     source = open_frames(a.frames, a.fps, a.timestamps, a.t0)
     ahrs = CsvAhrsSource(a.ahrs, cfg.ahrs) if a.ahrs else None
     truth_src, truth_cols = None, None

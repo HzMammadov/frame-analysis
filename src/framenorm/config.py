@@ -64,8 +64,9 @@ class HorizonConfig(HorizonParams):
 
 @dataclass
 class ReserveConfig:
-    """Резерв ECC, п. 5.4."""
-    limit_s: float = 10.0                # предел без горизонта: дрейф ~0.5° за 10 с (п. 5.5)
+    """Резерв ECC, п. 5.4. Предел — сколько секунд он может работать без горизонта; 0 — резерв выключен."""
+    limit_ahrs_s: float = 0.0            # с AHRS: угол φ_AHRS − b̂ уходит медленнее, чем цепочка ECC
+    limit_image_s: float = 10.0          # без AHRS: дрейф ~0.5° за 10 с (п. 5.5)
     min_cc: float = 0.5                  # меньшая корреляция — совмещение не удалось
 
 
@@ -101,7 +102,7 @@ class Config:
         need(f.q_deg2_per_s >= 0, "filter.q_deg2_per_s не может быть отрицательным")
         need(min(f.sigma_phi_deg, f.sigma_theta_deg, f.p0_deg) > 0, "filter: sigma_*_deg и p0_deg должны быть больше 0")
         need(h.band_px > 0, "horizon.band_px должно быть больше 0")
-        need(r.limit_s >= 0, "reserve.limit_s не может быть отрицательным")
+        need(min(r.limit_ahrs_s, r.limit_image_s) >= 0, "reserve: limit_ahrs_s и limit_image_s не могут быть отрицательными")
         need(i.max_interval_s > 0 and i.max_iter >= 1, "image_only: max_interval_s > 0 и max_iter >= 1")
         return self
 

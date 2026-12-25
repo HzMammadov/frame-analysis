@@ -5,7 +5,8 @@ ImageEstimator  AHRS нет: углы даёт само изображение.
 
 Статусы кадра:
   horizon    угол уточнён по горизонту;
-  ecc        горизонта нет, работает резерв — совмещение соседних кадров;
+  ecc        горизонта нет, работает резерв — совмещение соседних кадров
+             (с AHRS по умолчанию выключен: reserve.limit_ahrs_s = 0);
   ahrs_only  изображение не помогает, угол φ_AHRS − b̂;
   failed     угла нет, нормализованного кадра нет.
 """
@@ -110,7 +111,7 @@ class AhrsEstimator:
         for flt in self.filters:
             flt.predict(0.0 if self._t_filter is None else frame.t - self._t_filter)
         self._t_filter = frame.t
-        limit = self.cfg.reserve.limit_s
+        limit = self.cfg.reserve.limit_ahrs_s
         if self._armed and frame.t - self._t_horizon > limit:
             self._disarm(f"предел резерва ECC: больше {limit:g} с без горизонта")
 
@@ -128,7 +129,7 @@ class AhrsEstimator:
             for flt, z in zip(self.filters, res.ahrs - measured):  # z = b̂ − c − Δ
                 flt.correct(z)
             self._reset_reserve()
-            self._armed, self._t_horizon = True, frame.t
+            self._armed, self._t_horizon = self.cfg.reserve.limit_ahrs_s > 0, frame.t
             res.status = HORIZON
             res.set_measurement(hz)
         elif self._armed and self._prev is not None:
@@ -143,7 +144,8 @@ class AhrsEstimator:
                 res.status, res.reason = AHRS_ONLY, f"{hz.reason}; {e.reason}"
         else:
             res.status = AHRS_ONLY
-            res.reason = f"{hz.reason}; резерв выключен: {self._why_off}"
+            why = self._why_off if limit > 0 else "предел 0 с"
+            res.reason = f"{hz.reason}; резерв ECC выключен: {why}"
         res.bias = self.bias
         self._prev, self._prev_a = nf, a
         return res
@@ -230,7 +232,7 @@ class ImageEstimator:
             res.status, self._t_horizon = HORIZON, frame.t
         else:
             res.reason = m.reason
-            limit = self.cfg.reserve.limit_s
+            limit = self.cfg.reserve.limit_image_s
             if self._prev is None:
                 res.reason += "; резерва ECC нет: горизонта ещё не было или углы потеряны"
             elif frame.t - self._t_horizon > limit:

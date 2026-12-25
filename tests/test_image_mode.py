@@ -10,8 +10,8 @@ from framenorm.synth.scene import render_scene
 from framenorm.synth.sequence import true_angles_deg
 
 
-def run(spec, limit_s=10.0, reference=None, pick=slice(None), **image_only):
-    cfg = config(spec, limit_s)
+def run(spec, reference=None, pick=slice(None), reserve=None, **image_only):
+    cfg = config(spec, **(reserve or {}))
     for k, v in image_only.items():
         setattr(cfg.image_only, k, v)
     est = ImageEstimator(spec.K, cfg, reference)
@@ -44,7 +44,7 @@ def test_reference_without_horizon_stops_with_hint():
 
 def test_fog_ecc_then_failed_then_horizon():
     spec = replace(BASE, fog_interval=(1.5, 5.0))
-    res = run(spec, limit_s=1.0)
+    res = run(spec, reserve={"limit_image_s": 1.0})
     assert order(res) == ["horizon", "ecc", "failed", "horizon"]
     for r in res:
         assert (r.frame is None) == (r.status == "failed")

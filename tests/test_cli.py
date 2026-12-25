@@ -34,6 +34,12 @@ def _journal(out):
         return list(csv.DictReader(fh))
 
 
+def _limits(out):
+    """Пределы резерва ECC с AHRS и без: --ecc-limit меняет только предел текущего режима."""
+    r = json.loads((out / "summary.json").read_text(encoding="utf-8"))["config"]["reserve"]
+    return r["limit_ahrs_s"], r["limit_image_s"]
+
+
 def test_sequence_with_ahrs(data, tmp_path, capsys):
     out = tmp_path / "результат"
     assert _run(data, out, "--ahrs", str(data / "short.csv"), "--truth", str(data / "truth.csv"), "--save-masks") == 0
@@ -56,15 +62,17 @@ def test_sequence_with_ahrs(data, tmp_path, capsys):
 
 
 def test_reference_with_ahrs_warns_and_is_ignored(data, tmp_path, capsys):
-    args = ["--ahrs", str(data / "ahrs.csv")]
+    args = ["--ahrs", str(data / "ahrs.csv"), "--ecc-limit", "3"]
     assert _run(data, tmp_path / "a", *args) == 0
+    assert _limits(tmp_path / "a") == (3.0, 10.0)
     assert _run(data, tmp_path / "b", *args, "--reference", str(data / "frames" / "frame_000003.png")) == 0
     assert "эталон не используется" in capsys.readouterr().err
     assert _journal(tmp_path / "a") == _journal(tmp_path / "b")
 
 
 def test_image_mode_and_bad_reference(data, tmp_path, capsys):
-    assert _run(data, tmp_path / "a") == 0
+    assert _run(data, tmp_path / "a", "--ecc-limit", "3") == 0
+    assert _limits(tmp_path / "a") == (0.0, 3.0)
     rows = _journal(tmp_path / "a")
     assert {r["status"] for r in rows} == {"horizon"} and rows[0]["b_phi_deg"] == ""
     blank = tmp_path / "blank.png"

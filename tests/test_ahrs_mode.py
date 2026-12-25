@@ -13,8 +13,8 @@ from framenorm.synth.sequence import true_angles_deg, true_bias_deg
 d = np.radians
 
 
-def run(spec, limit_s=10.0, source=None):
-    est = AhrsEstimator(spec.K, config(spec, limit_s), source or ahrs_source(spec))
+def run(spec, source=None, **reserve):
+    est = AhrsEstimator(spec.K, config(spec, **reserve), source or ahrs_source(spec))
     return [est.process(f) for f in frames(spec)], est
 
 
@@ -97,18 +97,33 @@ def _check_fog(spec, res):
     return before
 
 
-def test_short_fog_uses_ecc_only():
-    spec = replace(BASE, fog_interval=(1.5, 4.5))
+def test_fog_by_default_keeps_ahrs_with_saved_bias():
+    """По умолчанию с AHRS резерв выключен: без горизонта сразу φ_AHRS − b̂, скачков нет."""
+    spec = replace(BASE, fog_interval=(1.5, 5.0))
     res, _ = run(spec)
+    assert order(res) == ["horizon", "ahrs_only", "horizon"]
+    before = _check_fog(spec, res)
+    lost = lost_part(res)
+    assert all(r.angles == pytest.approx(r.ahrs - before.bias) for r in lost)
+    assert all("резерв ECC выключен: предел 0 с" in r.reason and r.method == "none" for r in lost)
+    assert not any(np.any(r.jump != 0) or np.any(r.reserve != 0) for r in res)
+
+
+def test_short_fog_uses_ecc_when_enabled():
+    spec = replace(BASE, fog_interval=(1.5, 4.5))
+    res, _ = run(spec, limit_ahrs_s=10.0)
     assert order(res) == ["horizon", "ecc", "horizon"]
     _check_fog(spec, res)
 
 
-def test_long_fog_ends_with_ahrs_only():
-    spec = replace(BASE, fog_interval=(1.5, 5.0))
-    res, _ = run(spec, limit_s=1.0)
+def test_long_fog_with_explicit_limit_ends_with_ahrs_only():
+    """Предел 3 с задан явно: horizon → ecc → ahrs_only → horizon."""
+    spec = replace(BASE, duration_s=7.0, fog_interval=(1.0, 6.5))
+    res, _ = run(spec, limit_ahrs_s=3.0)
     assert order(res) == ["horizon", "ecc", "ahrs_only", "horizon"]
     before = _check_fog(spec, res)
+    ecc = [r.t for r in res if r.status == "ecc"]
+    assert ecc[-1] - before.t == pytest.approx(3.0)             # резерв кончился по пределу, а не из-за сбоя
     # сброс c отмечен скачком на первом кадре без резерва и больше нигде
     first = next(r for r in res if r.status == "ahrs_only")
     last_ecc = [r for r in res if r.status == "ecc"][-1]
@@ -129,7 +144,7 @@ def test_ecc_reserve_follows_ahrs_change():
             extra = d(0.4) * max(0.0, t - 2.0)               # 0.4°/с по крену, к концу ≈ 0.96°
             return AhrsSample(s.valid, s.phi + extra, s.theta, s.reason)
 
-    res, _ = run(spec, source=Drifting())
+    res, _ = run(spec, source=Drifting(), limit_ahrs_s=10.0)
     assert order(res) == ["horizon", "ecc"]
     assert res[20].status == "ecc"
     # кадр построен по c прошлого кадра, поэтому отстаёт на один такт: 0.04°
@@ -152,7 +167,7 @@ def test_ahrs_gap_is_failed_and_keeps_bias():
 def test_gap_in_fog_breaks_ecc_chain():
     """Разрыв данных в дымке: после него резерва нет, пока не вернётся горизонт."""
     spec = replace(BASE, fog_interval=(1.5, 5.0))
-    res, _ = run(spec, source=ahrs_source(spec, drop=(2.95, 3.45)))
+    res, _ = run(spec, source=ahrs_source(spec, drop=(2.95, 3.45)), limit_ahrs_s=10.0)
     assert order(res) == ["horizon", "ecc", "failed", "ahrs_only", "horizon"]
 
 

@@ -40,10 +40,11 @@ def ahrs_source(spec: SequenceSpec, max_gap_s: float = 0.1, drop=None) -> ArrayA
     return ArrayAhrsSource(t[keep], np.radians(roll[keep]), np.radians(pitch[keep]), max_gap_s)
 
 
-def config(spec: SequenceSpec, limit_s: float = 10.0) -> Config:
+def config(spec: SequenceSpec, **reserve) -> Config:
+    """Конфигурация по умолчанию для сцены; reserve — явные пределы резерва ECC."""
     cfg = Config()
     cfg.camera.f_px = float(spec.K[0, 0])
-    cfg.reserve.limit_s = limit_s
+    cfg.reserve = replace(cfg.reserve, **reserve)
     return cfg
 
 
