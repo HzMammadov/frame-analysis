@@ -21,7 +21,8 @@ class HorizonParams:
     ransac_thresh_px: float = 1.5    # порог «внутренней» точки RANSAC
     ransac_iters: int = 200          # с запасом: по документу хватает 12 при доле 0.7
     min_peak_frac: float = 0.4       # доля столбцов, где максимум градиента — пик внутри полосы
-    min_inlier_ratio: float = 0.5
+    min_inlier_ratio: float = 0.5    # доля точек, согласных с прямой, в стробе
+    min_inlier_ratio_full: float = 0.5   # то же при поиске по всему кадру; при 0.4 за горизонт сходят гребни волн
     min_span_frac: float = 0.4       # внутренние точки должны покрывать ≥ 40 % ширины
     min_contrast: float = 6.0        # перепад яркости через линию, уровни 0–255
     min_sharpness: float = 2.0       # градиент на линии / фоновый градиент рядом, см. _sharpness
@@ -140,6 +141,7 @@ def _sharpness(gray: np.ndarray, valid: np.ndarray, u: np.ndarray, v_line: np.nd
     На синтетике (640×360 и 1920×1080, дымка 0.8–2.0): ложные линии в стробе — до 1.4, при поиске
     по широкой полосе — до 2.3; горизонт, ослабленный дымкой 1.0, — от 2.5 при f = 333 px и от 4.2
     при f = 1000 px, ошибка его положения до 0.12°. Реальные кадры в ясную погоду — 25 и больше.
+    У рядов гребней при поиске по всему кадру резкость до 7.5: их отсекает доля согласных точек.
     """
     h, w = gray.shape
     steps = np.arange(-13, 14)
@@ -177,12 +179,16 @@ def detect_horizon(gray: np.ndarray, K: np.ndarray, band: tuple[float, float] | 
     p = params or HorizonParams()
     h, w = gray.shape[:2]
     cx, scale = K[0, 2], K[1, 1] / F_REF
-    g = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), max(p.blur_sigma * scale, MIN_BLUR_PX))
+    sigma = max(p.blur_sigma * scale, MIN_BLUR_PX)
+    g = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), sigma)
     resp = np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
     valid = np.ones((h, w), bool) if mask is None else mask > 0
     if mask is not None:
-        # границы чёрных углов дают ложный перепад — отступаем от них
-        valid_e = cv2.erode(mask, np.ones((2 * max(3, round(4 * scale)) + 1,) * 2, np.uint8)) > 0
+        # Границы чёрных углов дают ложный перепад — отступаем от них. При поиске по всему кадру отступ
+        # больше, чем перепад разносят размытие и Собель: иначе край кадра забирает кандидатов у горизонта.
+        # В строб край попадает только у боковых столбцов, там отступ как в прототипе.
+        margin = int(np.ceil(4 * sigma)) + 1 if band is None else max(3, round(4 * scale))
+        valid_e = cv2.erode(mask, np.ones((2 * margin + 1,) * 2, np.uint8)) > 0
         resp[~valid_e] = 0
     resp[:3] = 0
     resp[-3:] = 0
@@ -215,10 +221,11 @@ def detect_horizon(gray: np.ndarray, K: np.ndarray, band: tuple[float, float] | 
     sharp = _sharpness(gray, valid, u_all, a + b * (u_all - cx), scale)
     wide = band is None or band[1] - band[0] > 2 * p.wide_band_px * scale
     min_sharp = p.min_sharpness_wide if wide else p.min_sharpness
+    min_ratio = p.min_inlier_ratio_full if band is None else p.min_inlier_ratio
     res = HorizonResult(True, v_center=float(a), gamma=float(np.arctan(b)), inlier_ratio=ratio,
                         contrast=contrast, sharpness=sharp, n_points=len(pts), points=pts, inliers=inl)
-    if ratio < p.min_inlier_ratio:
-        res.valid, res.reason = False, f"доля внутренних точек {ratio:.2f} < {p.min_inlier_ratio}"
+    if ratio < min_ratio:
+        res.valid, res.reason = False, f"доля внутренних точек {ratio:.2f} < {min_ratio:g}"
     elif span < p.min_span_frac:
         res.valid, res.reason = False, f"линия покрывает {span:.0%} ширины"
     elif contrast < p.min_contrast:
