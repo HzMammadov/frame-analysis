@@ -13,9 +13,11 @@ class HorizonParams:
     col_step: int = 4                # шаг по столбцам кадра
     ransac_thresh_px: float = 1.5    # порог «внутренней» точки RANSAC
     ransac_iters: int = 200          # с запасом: по документу хватает 12 при доле 0.7
+    min_peak_frac: float = 0.4       # доля столбцов, где максимум градиента — пик внутри полосы
     min_inlier_ratio: float = 0.5
     min_span_frac: float = 0.4       # внутренние точки должны покрывать ≥ 40 % ширины
     min_contrast: float = 6.0        # перепад яркости через линию, уровни 0–255
+    min_sharpness: float = 3.0       # градиент на линии / фоновый градиент рядом, см. _sharpness
     max_gamma_deg: float = 25.0
     seed: int = 0
 
@@ -27,6 +29,7 @@ class HorizonResult:
     gamma: float = float("nan")      # γ_ü, рад; tg γ = dv/du (ось v вниз)
     inlier_ratio: float = 0.0
     contrast: float = 0.0
+    sharpness: float = 0.0
     n_points: int = 0
     reason: str = ""
     points: np.ndarray | None = field(default=None, repr=False)
@@ -115,6 +118,37 @@ def _contrast(gray_blur: np.ndarray, valid: np.ndarray, u: np.ndarray, v_line: n
     return float(abs(above.mean() - below.mean()))
 
 
+def _sharpness(gray: np.ndarray, valid: np.ndarray, u: np.ndarray, v_line: np.ndarray) -> float:
+    """Резкость перепада: градиент профиля на линии, делённый на фоновый градиент в 6–12 px от неё.
+
+    Профиль яркости поперёк линии — медиана по столбцам. У горизонта яркость меняется на
+    нескольких пикселях, у границы густой дымки — плавно на десятках. Контраст у них похож,
+    а граница дымки уводит дифферент на ~1.3°, поэтому одного контраста мало.
+
+    На синтетике: граница дымки ≈ 1.2; горизонт, ослабленный дымкой, — 2–3, его пик смещён
+    яркостным склоном на 2–4 px; от 3 и выше ошибка положения не больше ~1.5 px.
+    На реальных кадрах при ясной погоде — 25 и больше.
+    """
+    h, w = gray.shape
+    offs = np.arange(-13, 14)
+    mu = np.repeat(u[None, :], len(offs), axis=0).astype(np.float32)
+    mv = (v_line[None, :] + offs[:, None]).astype(np.float32)
+    smooth = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), 0.8)
+    prof = cv2.remap(smooth, mu, mv, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    ui = np.clip(np.round(mu).astype(int), 0, w - 1)
+    vi = np.round(mv).astype(int)
+    inside = (vi >= 0) & (vi <= h - 1)
+    # только столбцы, где весь профиль лежит на достоверных пикселях
+    cols = (inside & valid[np.clip(vi, 0, h - 1), ui]).all(axis=0)
+    if cols.sum() < 10:
+        return 0.0
+    grad = np.abs(np.gradient(np.median(prof[:, cols], axis=1)))
+    dist = np.abs(offs)
+    peak = grad[dist <= 3].max()
+    background = np.median(grad[(dist >= 6) & (dist <= 12)])
+    return float(peak / max(background, 0.05))
+
+
 def detect_horizon(gray: np.ndarray, cx: float, band: tuple[float, float] | None = None,
                    mask: np.ndarray | None = None, params: HorizonParams | None = None) -> HorizonResult:
     """(15), п. 5.2. Горизонт как прямая.
@@ -122,7 +156,7 @@ def detect_horizon(gray: np.ndarray, cx: float, band: tuple[float, float] | None
     1) вертикальный градиент Собеля в полосе поиска, максимум в каждом столбце;
     2) прямая по кандидатам методом RANSAC;
     3) проверка достоверности: доля внутренних точек, их охват по ширине,
-       контраст перехода и попадание в строб.
+       контраст и резкость перепада, попадание в строб.
     band — полоса строк (v_min, v_max); None — поиск по всему кадру.
     mask — маска достоверных пикселей (255/0) нормализованного кадра.
     """
@@ -148,6 +182,12 @@ def detect_horizon(gray: np.ndarray, cx: float, band: tuple[float, float] | None
     pts = _column_candidates(resp, v_lo, v_hi, p.col_step)
     if len(pts) < 20:
         return HorizonResult(False, n_points=len(pts), reason="мало кандидатов")
+    # столбцы, где максимум лежит на краю полосы, выше отброшены; если таких большинство,
+    # горизонта в полосе нет, а оставшиеся точки могут случайно лечь на прямую
+    n_cols = int((resp[v_lo:v_hi + 1, ::p.col_step] > 0).any(axis=0).sum())
+    if len(pts) < p.min_peak_frac * n_cols:
+        return HorizonResult(False, n_points=len(pts), points=pts,
+                             reason=f"пик внутри полосы только в {len(pts)} из {n_cols} столбцов")
     fit = _ransac_line(pts, cx, p)
     if fit is None:
         return HorizonResult(False, n_points=len(pts), points=pts, reason="RANSAC не нашёл прямую")
@@ -156,14 +196,17 @@ def detect_horizon(gray: np.ndarray, cx: float, band: tuple[float, float] | None
     u_in = pts[inl, 0]
     span = (u_in.max() - u_in.min()) / w if inl.any() else 0.0
     contrast = _contrast(g, valid, u_in, a + b * (u_in - cx))
+    sharp = _sharpness(gray, valid, u_in, a + b * (u_in - cx))
     res = HorizonResult(True, v_center=float(a), gamma=float(np.arctan(b)), inlier_ratio=ratio,
-                        contrast=contrast, n_points=len(pts), points=pts, inliers=inl)
+                        contrast=contrast, sharpness=sharp, n_points=len(pts), points=pts, inliers=inl)
     if ratio < p.min_inlier_ratio:
         res.valid, res.reason = False, f"доля внутренних точек {ratio:.2f} < {p.min_inlier_ratio}"
     elif span < p.min_span_frac:
         res.valid, res.reason = False, f"линия покрывает {span:.0%} ширины"
     elif contrast < p.min_contrast:
         res.valid, res.reason = False, f"контраст {contrast:.1f} < {p.min_contrast}"
+    elif sharp < p.min_sharpness:
+        res.valid, res.reason = False, f"перепад размыт: резкость {sharp:.1f} < {p.min_sharpness} (граница дымки?)"
     elif band is not None and not (band[0] <= a <= band[1]):
         res.valid, res.reason = False, "горизонт вне строба"
     return res

@@ -1,8 +1,14 @@
-"""Нормализация второго кадра пары относительно первого (нормального) кадра.
+"""Нормализация одного кадра: относительно эталона или без него, с углами AHRS или без них.
 
 Иерархия как в п. 5.4: инерциальный прогноз (углы AHRS, если заданы) →
-визуальное уточнение по горизонту (пп. 5.2–5.3) → резерв ECC (п. 5.4).
-Без углов AHRS первая итерация ищет горизонт по всему кадру, следующие — в стробе v₀ ± Δz.
+визуальное уточнение по горизонту (пп. 5.2–5.3) → резерв ECC (п. 5.4) → только AHRS.
+Без углов AHRS первая итерация ищет горизонт по всему кадру, следующие — в стробе v₀ ± Δ_z.
+
+Статусы:
+  ok         углы уточнены по изображению, итерации сошлись;
+  partial    поправки есть, но итерации не сошлись или прервались;
+  ahrs_only  изображение не помогло, взяты углы AHRS;
+  failed     нет ни одного источника углов, нормализованного кадра нет.
 """
 from __future__ import annotations
 
@@ -12,9 +18,12 @@ import cv2
 import numpy as np
 
 from ..core.ecc import corrections_from_ecc, ecc_euclidean
-from ..core.geometry import homography
+from ..core.geometry import homography, horizon_row
 from ..core.horizon import HorizonParams, HorizonResult, corrections_from_horizon, detect_horizon, to_gray
 from ..core.warp import normalize_frame
+
+SOURCE_AHRS = "AHRS + уточнение по изображению"
+SOURCE_IMAGE = "только изображение"
 
 
 @dataclass
@@ -24,6 +33,7 @@ class PipelineParams:
     tol_deg: float = 0.005       # остановка, когда поправка меньше этого значения
     use_horizon: bool = True
     use_ecc: bool = True
+    cam_height_m: float = 0.0    # высота камеры для v₀ без эталона (понижение горизонта, п. 4.4)
     horizon: HorizonParams = field(default_factory=HorizonParams)
 
 
@@ -40,9 +50,9 @@ class IterationLog:
 
 @dataclass
 class PairResult:
-    normalized: np.ndarray
-    mask: np.ndarray
-    H: np.ndarray
+    normalized: np.ndarray | None    # None при статусе failed
+    mask: np.ndarray | None
+    H: np.ndarray | None
     phi: float                   # итоговые углы, рад
     theta: float
     K: np.ndarray
@@ -55,16 +65,22 @@ class PairResult:
     final_horizon: HorizonResult | None
     log: list[IterationLog]
     metrics: dict
+    status: str = "ok"
+    reason: str = ""
 
     def summary(self) -> dict:
+        failed = self.status == "failed"
         return {
-            "angles_deg": {"roll_phi": float(np.degrees(self.phi)), "pitch_theta": float(np.degrees(self.theta))},
+            "status": self.status,
+            "reason": self.reason,
+            "angles_deg": None if failed else {"roll_phi": float(np.degrees(self.phi)),
+                                               "pitch_theta": float(np.degrees(self.theta))},
             "angle_source": self.angle_source,
             "reference": self.reference,
             "v0_px": self.v0,
             "gamma0_deg": float(np.degrees(self.gamma0)),
             "K": self.K.tolist(),
-            "H": self.H.tolist(),
+            "H": None if failed else self.H.tolist(),
             "iterations": [asdict(it) for it in self.log],
             "metrics": self.metrics,
         }
@@ -81,17 +97,18 @@ def _zncc(a: np.ndarray, b: np.ndarray, m: np.ndarray) -> float:
     return float((x * y).sum() / den) if den > 0 else float("nan")
 
 
-def _evaluate(g1, g2_raw, g2_norm, mask, mask2, ref: HorizonResult, final: HorizonResult | None,
+def _evaluate(g1, g2_raw, g2_norm, mask, mask2, final: HorizonResult | None,
               v0: float, gamma0: float, cx: float, width: int) -> dict:
-    m_norm = cv2.erode(mask, np.ones((5, 5), np.uint8)) > 0
-    m_all = np.ones_like(m_norm) if mask2 is None else cv2.erode(mask2, np.ones((5, 5), np.uint8)) > 0
-    out = {
-        "valid_fraction": float((mask > 0).mean()),
-        "zncc_before": _zncc(g1, g2_raw, m_all),
-        "zncc_after": _zncc(g1, g2_norm, m_norm),
-        "mad_before": float(np.abs(g1.astype(float) - g2_raw.astype(float))[m_all].mean()),
-        "mad_after": float(np.abs(g1.astype(float) - g2_norm.astype(float))[m_norm].mean()),
-    }
+    out = {"valid_fraction": float((mask > 0).mean())}
+    if g1 is not None:
+        m_norm = cv2.erode(mask, np.ones((5, 5), np.uint8)) > 0
+        m_all = np.ones_like(m_norm) if mask2 is None else cv2.erode(mask2, np.ones((5, 5), np.uint8)) > 0
+        out |= {
+            "zncc_before": _zncc(g1, g2_raw, m_all),
+            "zncc_after": _zncc(g1, g2_norm, m_norm),
+            "mad_before": float(np.abs(g1.astype(float) - g2_raw.astype(float))[m_all].mean()),
+            "mad_after": float(np.abs(g1.astype(float) - g2_norm.astype(float))[m_norm].mean()),
+        }
     if final is not None and final.valid:
         u = np.array([0.0, width - 1.0])
         v_ref = v0 + np.tan(gamma0) * (u - cx)
@@ -112,83 +129,132 @@ def _normalize(frame2: np.ndarray, H: np.ndarray, mask2: np.ndarray | None):
     return norm, mask
 
 
-def normalize_pair(frame1: np.ndarray, frame2: np.ndarray, K: np.ndarray,
+def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
                    ahrs_deg: tuple[float, float] | None = None,
                    params: PipelineParams | None = None,
                    mask2: np.ndarray | None = None) -> PairResult:
     """Нормализует frame2 так, чтобы горизонт совпал с горизонтом frame1.
 
+    frame1 — эталон или None. Без эталона горизонт приводится к строке
+    v₀ = c_y + f·tg(понижение), γ₀ = 0.
     ahrs_deg — (крен φ, дифферент θ) второго кадра по AHRS в градусах или None.
     mask2 — маска достоверных пикселей исходного кадра 2 (255/0), например без
     чёрных углов искусственно повёрнутой фотографии или без экранных надписей.
     """
     p = params or PipelineParams()
-    if frame1.shape[:2] != frame2.shape[:2]:
+    if frame1 is not None and frame1.shape[:2] != frame2.shape[:2]:
         raise ValueError("Кадры должны быть одного размера")
-    h, w = frame2.shape[:2]
+    w = frame2.shape[1]
     f, cx, cy = K[1, 1], K[0, 2], K[1, 2]
     band = p.band_px * f / 1000.0
-    g1, g2_raw = to_gray(frame1), to_gray(frame2)
+    g1 = None if frame1 is None else to_gray(frame1)
+    g2_raw = to_gray(frame2)
 
     # Эталон: горизонт первого кадра задаёт целевую строку v₀ и наклон γ₀
-    ref = detect_horizon(g1, cx, None, None, p.horizon) if p.use_horizon else HorizonResult(False, reason="отключено")
-    if ref.valid:
-        v0, gamma0, reference = ref.v_center, ref.gamma, "горизонт кадра 1"
+    ref_blind = False            # эталон есть, но горизонта на нём нет
+    if g1 is None:
+        ref = HorizonResult(False, reason="эталон не задан")
+        v0, gamma0 = horizon_row(K, p.cam_height_m), 0.0
+        reference = "без эталона: v0 = c_y + f·tg(понижение горизонта)"
     else:
-        v0, gamma0, reference = cy, 0.0, f"v0 = c_y (горизонт кадра 1 не найден: {ref.reason})"
+        ref = (detect_horizon(g1, cx, None, None, p.horizon) if p.use_horizon
+               else HorizonResult(False, reason="отключено"))
+        if ref.valid:
+            v0, gamma0, reference = ref.v_center, ref.gamma, "горизонт кадра 1"
+        else:
+            v0, gamma0, reference = cy, 0.0, f"v0 = c_y (горизонт кадра 1 не найден: {ref.reason})"
+            ref_blind = p.use_horizon
 
-    phi, theta = (np.radians(ahrs_deg[0]), np.radians(ahrs_deg[1])) if ahrs_deg is not None else (0.0, 0.0)
-    angle_source = "AHRS + уточнение по изображению" if ahrs_deg is not None else "только изображение"
-    have_prior = ahrs_deg is not None
+    have_ahrs = ahrs_deg is not None
+    phi, theta = (np.radians(ahrs_deg[0]), np.radians(ahrs_deg[1])) if have_ahrs else (0.0, 0.0)
+    angle_source = SOURCE_AHRS if have_ahrs else SOURCE_IMAGE
+    have_prior = have_ahrs
     log: list[IterationLog] = []
     first_hz: HorizonResult | None = None
+    used: set[str] = set()
+    converged = False
+    detail = ""
 
     for k in range(1, p.max_iter + 1):
         norm, mask = _normalize(frame2, homography(phi, theta, K), mask2)
         g2 = to_gray(norm)
-        method, d_phi, d_theta, detail = "none", 0.0, 0.0, ""
-        if p.use_horizon:
+        details: list[str] = []
+
+        def by_horizon():
+            nonlocal first_hz
             strobe = (v0 - band, v0 + band) if have_prior else None
             hz = detect_horizon(g2, cx, strobe, mask, p.horizon)
             if first_hz is None:
                 first_hz = hz
-            if hz.valid:
-                d_phi, d_theta = corrections_from_horizon(hz, v0, gamma0, f)
-                method = "horizon"
-                where = "строб ±%.0f px" % band if strobe else "весь кадр"
-                detail = f"горизонт ({where}): v_ü={hz.v_center:.2f} px, γ_ü={np.degrees(hz.gamma):.3f}°"
-            else:
-                detail = f"горизонт не принят: {hz.reason}"
-        if method == "none" and p.use_ecc:
+            if not hz.valid:
+                details.append(f"горизонт не принят: {hz.reason}")
+                return None
+            where = "строб ±%.0f px" % band if strobe else "весь кадр"
+            details.append(f"горизонт ({where}): v_ü={hz.v_center:.2f} px, γ_ü={np.degrees(hz.gamma):.3f}°")
+            return ("horizon", *corrections_from_horizon(hz, v0, gamma0, f))
+
+        def by_ecc():
+            if g1 is None:
+                details.append("ECC невозможен: эталон не задан")
+                return None
             e = ecc_euclidean(g1, g2, mask)
-            if e.ok:
-                d_phi, d_theta, gam, tv = corrections_from_ecc(e.warp, K)
-                method = "ecc"
-                detail += ("; " if detail else "") + f"ECC: γ={np.degrees(gam):.3f}°, t_v={tv:.2f} px, cc={e.cc:.4f}"
-            else:
-                detail += ("; " if detail else "") + e.reason
-        if method == "none":
-            log.append(IterationLog(k, method, float(np.degrees(phi)), float(np.degrees(theta)), 0.0, 0.0, detail))
+            if not e.ok:
+                details.append(e.reason)
+                return None
+            d_phi, d_theta, gam, tv = corrections_from_ecc(e.warp, K)
+            details.append(f"ECC: γ={np.degrees(gam):.3f}°, t_v={tv:.2f} px, cc={e.cc:.4f}")
+            return "ecc", d_phi, d_theta
+
+        # На эталоне горизонта нет — значит, его нельзя брать первым и на кадре 2: в густой дымке
+        # за него сойдёт её граница. Сначала ECC; горизонт — только в стробе вокруг углов AHRS.
+        if ref_blind:
+            order = [by_ecc] if p.use_ecc and "horizon" not in used else []
+            if have_ahrs and "ecc" not in used:
+                order.append(by_horizon)
+        else:
+            order = ([by_horizon] if p.use_horizon else []) + ([by_ecc] if p.use_ecc else [])
+        step = next((r for r in (m() for m in order) if r is not None), None)
+        detail = "; ".join(details)
+
+        if step is None:
+            log.append(IterationLog(k, "none", float(np.degrees(phi)), float(np.degrees(theta)), 0.0, 0.0, detail))
             break
+        method, d_phi, d_theta = step
+        used.add(method)
         phi += d_phi
         theta += d_theta
         have_prior = True
         log.append(IterationLog(k, method, float(np.degrees(phi)), float(np.degrees(theta)),
                                 float(np.degrees(d_phi)), float(np.degrees(d_theta)), detail))
         if max(abs(d_phi), abs(d_theta)) < np.radians(p.tol_deg):
+            converged = True
             break
+
+    if converged:
+        status, reason = "ok", ""
+    elif used:
+        status = "partial"
+        reason = detail if log[-1].method == "none" else f"поправки не сошлись за {p.max_iter} итераций"
+    elif have_ahrs:
+        status, reason = "ahrs_only", detail
+    else:
+        nan = float("nan")
+        return PairResult(None, None, None, nan, nan, K, v0, gamma0, reference, angle_source, ref, first_hz,
+                          None, log, {}, "failed", detail)
 
     H = homography(phi, theta, K)
     norm, mask = _normalize(frame2, H, mask2)
     g2n = to_gray(norm)
     final_hz = detect_horizon(g2n, cx, (v0 - band, v0 + band), mask, p.horizon) if p.use_horizon else None
-    metrics = _evaluate(g1, g2_raw, g2n, mask, mask2, ref, final_hz, v0, gamma0, cx, w)
+    metrics = _evaluate(g1, g2_raw, g2n, mask, mask2, final_hz, v0, gamma0, cx, w)
     return PairResult(norm, mask, H, phi, theta, K, v0, gamma0, reference, angle_source,
-                      ref, first_hz, final_hz, log, metrics)
+                      ref, first_hz, final_hz, log, metrics, status, reason)
 
 
 def compare_with_truth(res: PairResult, roll_deg: float, pitch_deg: float) -> dict:
     """Ошибки относительно истинных углов и максимальное смещение пикселя по кадру."""
+    if res.H is None:
+        raise ValueError("кадр не нормализован (failed), сравнивать нечего")
     K = res.K
     h, w = res.mask.shape
     H_true = homography(np.radians(roll_deg), np.radians(pitch_deg), K)

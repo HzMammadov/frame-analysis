@@ -89,3 +89,8 @@ def field_of_view_deg(K: np.ndarray, width: int, height: int) -> tuple[float, fl
 def horizon_dip_rad(camera_height_m: float) -> float:
     """П. 4.4. Понижение видимого горизонта δ_üf ≈ sqrt(2·h_k / R_E)."""
     return float(np.sqrt(2.0 * camera_height_m / EARTH_RADIUS_M))
+
+
+def horizon_row(K: np.ndarray, camera_height_m: float = 0.0) -> float:
+    """П. 4.4. Строка горизонта нормализованного кадра v₀ = c_y + f·tg(δ_üf)."""
+    return float(K[1, 2] + K[1, 1] * np.tan(horizon_dip_rad(camera_height_m)))

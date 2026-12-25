@@ -65,3 +65,55 @@ def test_ahrs_outside_strobe_falls_back_to_ecc(pair):
     assert res.log[0].method == "ecc"
     err = compare_with_truth(res, *TRUE)
     assert abs(err["roll_error_deg"]) < TOL_DEG and abs(err["pitch_error_deg"]) < TOL_DEG
+
+
+# --- дымка, работа без эталона, статусы ---
+
+FW, FH = 640, 360
+FK = camera_matrix(FW, FH)
+
+
+def _scene(phi=0.0, theta=0.0, fog=0.0, noise_seed=1):
+    return render_scene(FW, FH, FK, np.radians(phi), np.radians(theta), fog=fog,
+                        noise_seed=noise_seed, supersample=1)
+
+
+@pytest.mark.parametrize("fog, visible", [(0.0, True), (0.5, True), (0.9, False), (1.0, False)])
+def test_fog_boundary_is_not_horizon(fog, visible):
+    """Граница густой дымки контрастна, но размыта: без проверки резкости ошибка θ ≈ 1.3°."""
+    hz = detect_horizon(to_gray(_scene(fog=fog)), FK[0, 2])
+    assert hz.valid == visible
+    if visible:
+        assert abs(hz.v_center - FK[1, 2]) < 1.5
+    else:
+        assert hz.contrast > 6.0 and "резкость" in hz.reason
+
+
+def test_single_frame_without_reference():
+    """Без эталона горизонт приводится к c_y. Детектор смещён на величину до ~1 px (п. 1.3 TASK.md)."""
+    res = normalize_pair(None, _scene(*TRUE), FK)
+    assert res.status == "ok"
+    assert np.degrees(res.phi) == pytest.approx(TRUE[0], abs=0.05)
+    assert np.degrees(res.theta) == pytest.approx(TRUE[1], abs=np.degrees(1.0 / FK[1, 1]))
+    assert "zncc_after" not in res.metrics
+
+
+def test_single_frame_in_fog_is_failed():
+    res = normalize_pair(None, _scene(*TRUE, fog=1.0), FK)
+    assert res.status == "failed" and res.reason
+    assert res.normalized is None and res.H is None
+
+
+def test_single_frame_in_fog_with_ahrs_is_ahrs_only():
+    res = normalize_pair(None, _scene(*TRUE, fog=1.0), FK, (8.3, 2.7))
+    assert res.status == "ahrs_only"
+    assert np.degrees([res.phi, res.theta]) == pytest.approx([8.3, 2.7])
+
+
+def test_blind_reference_uses_ecc_first():
+    """На эталоне горизонта нет — на кадре 2 его первым не берут, работает ECC."""
+    res = normalize_pair(_scene(fog=1.0), _scene(3.0, 1.0, fog=1.0, noise_seed=2), FK)
+    assert not res.ref_horizon.valid
+    assert res.log[0].method == "ecc" and res.first_horizon is None
+    err = compare_with_truth(res, 3.0, 1.0)
+    assert abs(err["roll_error_deg"]) < 0.1 and abs(err["pitch_error_deg"]) < 0.1
