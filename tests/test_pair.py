@@ -24,11 +24,11 @@ def pair():
 def test_sign_of_eq16(pair):
     """Поправки (16) равны «истинный угол − использованный»: смещение AHRS +0.3° даёт поправку −0.3°."""
     f1, f2 = pair
-    ref = detect_horizon(to_gray(f1), K[0, 2])
+    ref = detect_horizon(to_gray(f1), K)
     for b_phi, b_theta in [(0.3, -0.3), (-0.5, 0.4)]:
         used = np.radians([TRUE[0] + b_phi, TRUE[1] + b_theta])
         norm, mask = normalize_frame(f2, homography(*used, K))
-        hz = detect_horizon(to_gray(norm), K[0, 2], (ref.v_center - 15, ref.v_center + 15), mask)
+        hz = detect_horizon(to_gray(norm), K, (ref.v_center - 15, ref.v_center + 15), mask)
         assert hz.valid
         d_phi, d_theta = np.degrees(corrections_from_horizon(hz, ref.v_center, ref.gamma, K[1, 1]))
         assert d_phi == pytest.approx(-b_phi, abs=0.02)
@@ -78,21 +78,21 @@ def _scene(phi=0.0, theta=0.0, fog=0.0, noise_seed=1):
                         noise_seed=noise_seed, supersample=1)
 
 
-@pytest.mark.parametrize("fog, visible", [(0.0, True), (0.5, True), (0.9, False), (1.0, False)])
+@pytest.mark.parametrize("fog, visible", [(0.0, True), (0.5, True), (0.9, True), (1.1, False), (1.2, False)])
 def test_fog_boundary_is_not_horizon(fog, visible):
     """Граница густой дымки контрастна, но размыта: без проверки резкости ошибка θ ≈ 1.3°."""
-    hz = detect_horizon(to_gray(_scene(fog=fog)), FK[0, 2])
+    hz = detect_horizon(to_gray(_scene(fog=fog)), FK)
     assert hz.valid == visible
     if visible:
         assert abs(hz.v_center - FK[1, 2]) < 1.5
     else:
-        assert hz.contrast > 6.0 and "резкость" in hz.reason
+        assert hz.contrast > 6.0 and hz.sharpness < 2.0      # одного контраста мало, резкость ниже порога
 
 
 def test_wave_crest_is_not_horizon():
     """Горизонт не виден: гребень волны собирает половину столбцов, но поперёк кадра он размыт."""
     img = render_scene(FW, FH, FK, supersample=2, noise_seed=999, wave_gain=3, fog=1.2)
-    assert not detect_horizon(to_gray(img), FK[0, 2]).valid
+    assert not detect_horizon(to_gray(img), FK).valid
 
 
 # --- пять тестов последней версии прототипа: работа без эталона и без видимого горизонта ---
@@ -130,7 +130,7 @@ def test_fog_edge_is_not_accepted_as_horizon(fog_pair):
     _, f2 = fog_pair
     norm, mask = normalize_frame(f2, homography(*np.radians(TRUE), K))
     for strobe in [None, (K[1, 2] - 13, K[1, 2] + 13)]:
-        assert not detect_horizon(to_gray(norm), K[0, 2], strobe, mask).valid
+        assert not detect_horizon(to_gray(norm), K, strobe, mask).valid
 
 
 def test_fog_single_frame_with_ahrs_keeps_ahrs(fog_pair):

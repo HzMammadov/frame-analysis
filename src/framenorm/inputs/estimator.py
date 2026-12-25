@@ -161,7 +161,7 @@ class ImageEstimator:
         if reference is None:
             self.v0, self.gamma0 = cfg.camera.v0(K), 0.0
         else:
-            hz = detect_horizon(to_gray(reference), K[0, 2], None, src_mask, cfg.horizon)
+            hz = detect_horizon(to_gray(reference), K, None, src_mask, cfg.horizon)
             if not hz.valid:
                 raise NoReferenceHorizonError(f"на эталонном кадре не найден горизонт ({hz.reason}). "
                                       "Возьмите другой эталон или запустите без эталона.")

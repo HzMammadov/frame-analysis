@@ -134,7 +134,7 @@ def _compare_with_horizon(g2n, mask, K, v0, gamma0, p: PipelineParams) -> str:
 
     ECC может уверенно сойтись к ложному совмещению, например когда эталон в дымке, а кадр 2 ясный.
     """
-    hz = detect_horizon(g2n, K[0, 2], None, mask, p.horizon)
+    hz = detect_horizon(g2n, K, None, mask, p.horizon)
     if not hz.valid:
         return ""
     d_phi, d_theta = np.degrees(corrections_from_horizon(hz, v0, gamma0, K[1, 1]))
@@ -173,7 +173,7 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
         reference = "без эталона: v0 = c_y + f·tg(понижение горизонта)"
         order = ["horizon"]
     else:
-        ref = (detect_horizon(g1, cx, None, None, p.horizon) if p.use_horizon
+        ref = (detect_horizon(g1, K, None, None, p.horizon) if p.use_horizon
                else HorizonResult(False, reason="отключено"))
         if ref.valid:
             v0, gamma0, reference = ref.v_center, ref.gamma, "горизонт кадра 1"
@@ -203,7 +203,7 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
         def by_horizon():
             nonlocal first_hz
             strobe = (v0 - band, v0 + band) if have_prior else None
-            hz = detect_horizon(g2, cx, strobe, mask, p.horizon)
+            hz = detect_horizon(g2, K, strobe, mask, p.horizon)
             if first_hz is None:
                 first_hz = hz
             if not hz.valid:
@@ -259,7 +259,7 @@ def normalize_pair(frame1: np.ndarray | None, frame2: np.ndarray, K: np.ndarray,
     H = homography(phi, theta, K)
     norm, mask = normalize_frame(frame2, H, src_mask=mask2)
     g2n = to_gray(norm)
-    final_hz = detect_horizon(g2n, cx, (v0 - band, v0 + band), mask, p.horizon) if p.use_horizon else None
+    final_hz = detect_horizon(g2n, K, (v0 - band, v0 + band), mask, p.horizon) if p.use_horizon else None
     if chosen == "ecc" and p.use_horizon:
         doubt = _compare_with_horizon(g2n, mask, K, v0, gamma0, p)
         if doubt:

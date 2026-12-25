@@ -56,7 +56,7 @@ def refine_by_horizon(frame: NormalizedFrame, v0: float, gamma0: float, K: np.nd
     delta_z — полуширина строба Δ_z в пикселях; None — поиск по всему кадру.
     """
     band = None if delta_z is None else (v0 - delta_z, v0 + delta_z)
-    hz = detect_horizon(to_gray(frame.image), K[0, 2], band, frame.mask, params)
+    hz = detect_horizon(to_gray(frame.image), K, band, frame.mask, params)
     if not hz.valid:
         return Correction("horizon", False, reason=f"горизонт не принят: {hz.reason}", horizon=hz)
     d_phi, d_theta = corrections_from_horizon(hz, v0, gamma0, K[1, 1])
