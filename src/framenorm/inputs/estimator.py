@@ -26,6 +26,7 @@ from .frames import Frame
 NAN = float("nan")
 HORIZON, ECC, AHRS_ONLY, FAILED = "horizon", "ecc", "ahrs_only", "failed"
 STATUSES = (HORIZON, ECC, AHRS_ONLY, FAILED)
+SIGMAS = 3.0             # запас строба и порог невязки при захвате, в √P
 
 
 class NoReferenceHorizonError(ValueError):
@@ -63,7 +64,12 @@ class FrameResult:
 
 
 class AhrsEstimator:
-    """Режим с AHRS. Один warp на кадр: кадр k строится по φ_AHRS(t_k) − b̂_{k−1} + c_{k−1}."""
+    """Режим с AHRS. Один warp на кадр: кадр k строится по φ_AHRS(t_k) − b̂_{k−1} + c_{k−1}.
+
+    Горизонт ищется в стробе Δ_z + 3√P + |c|. Если смещение AHRS ушло дальше, строб его не догонит:
+    √P растёт как корень из времени, а уход бывает линейным. Поэтому после recapture.after_s
+    без горизонта он дополнительно ищется по всему кадру, см. _recapture.
+    """
 
     def __init__(self, K: np.ndarray, cfg: Config, source: AhrsSource, src_mask: np.ndarray | None = None):
         self.K, self.cfg, self.source, self.src_mask = K, cfg, source, src_mask
@@ -78,6 +84,8 @@ class AhrsEstimator:
         self._why_off = "горизонта ещё не было"
         self._t_filter: float | None = None
         self._t_horizon = NAN
+        self._t_seen: float | None = None                 # последний горизонт в стробе; до него — первый кадр
+        self._candidates: list[np.ndarray] = []           # смещения по линиям, найденным вне строба подряд
         self._prev: NormalizedFrame | None = None
         self._prev_a = np.zeros(2)                        # поправка −b̂ + c, с которой построен прошлый кадр
 
@@ -94,9 +102,34 @@ class AhrsEstimator:
         self._c = np.zeros(2)
 
     def _strobe(self, width: int) -> float:
-        """Δ_z с запасом на c: относительно φ_AHRS − b̂ резерв мог уйти, и горизонт вернётся со сдвигом."""
-        c_phi, c_theta = np.abs(np.tan(self._c))
-        return self.delta_z + self.K[1, 1] * c_theta + 0.5 * width * c_phi
+        """Δ_z с запасом на неопределённость b̂ (3√P) и на резерв c: горизонт может вернуться со сдвигом."""
+        phi, theta = np.tan(np.abs(self._c) + [SIGMAS * f.sigma for f in self.filters])
+        return self.delta_z + self.K[1, 1] * theta + 0.5 * width * phi
+
+    def _recapture(self, nf: NormalizedFrame, res: FrameResult) -> tuple[Correction | None, str]:
+        """Повторный захват: строгий поиск по всему кадру и согласие нескольких кадров подряд.
+
+        Сравниваются смещения z = φ_AHRS − φ_изм, а не строки: они не зависят от резерва c.
+        Возвращает (измерение, "") при захвате и (None, пояснение) без него.
+        """
+        rc, width = self.cfg.recapture, nf.image.shape[1]
+        hz = refine_by_horizon(nf, self.v0, self.gamma0, self.K, None, self.cfg.horizon)
+        if not hz.valid:
+            self._candidates = []
+            return None, ""
+        z = res.ahrs - (res.angles + (hz.d_phi, hz.d_theta))
+        self._candidates = [*self._candidates, z][-rc.frames:]
+        phi, theta = np.array(self._candidates).T
+        # высота линии на левом и правом краях кадра
+        spread = max(np.ptp(self.K[1, 1] * theta + side * 0.5 * width * phi) for side in (-1, 1))
+        if spread > rc.tol_px:
+            self._candidates = [z]
+        if len(self._candidates) < rc.frames:
+            return None, f"; горизонт виден вне строба, подтверждение {len(self._candidates)} из {rc.frames}"
+        for flt, zi in zip(self.filters, z):
+            if abs(zi - flt.b) > SIGMAS * flt.sigma:
+                flt.restart()
+        return hz, ""
 
     def process(self, frame: Frame) -> FrameResult:
         res = FrameResult(frame.index, frame.t, frame.name, FAILED, bias=self.bias)
@@ -104,13 +137,15 @@ class AhrsEstimator:
         if not s.valid:
             # b̂ сохраняется; прогноз P за весь пропуск выполнится на следующем кадре с данными
             self._disarm("цепочка прервана: не было данных AHRS")
-            self._prev = None
+            self._prev, self._candidates = None, []
             res.reason = s.reason
             return res
 
         for flt in self.filters:
             flt.predict(0.0 if self._t_filter is None else frame.t - self._t_filter)
         self._t_filter = frame.t
+        if self._t_seen is None:
+            self._t_seen = frame.t
         limit = self.cfg.reserve.limit_ahrs_s
         if self._armed and frame.t - self._t_horizon > limit:
             self._disarm(f"предел резерва ECC: больше {limit:g} с без горизонта")
@@ -124,28 +159,39 @@ class AhrsEstimator:
         nf = res.frame = normalize_by_angles(frame.image, *res.angles, self.K, self.src_mask)
 
         hz = refine_by_horizon(nf, self.v0, self.gamma0, self.K, self._strobe(nf.image.shape[1]), self.cfg.horizon)
-        if hz.valid:
-            measured = res.angles + (hz.d_phi, hz.d_theta)        # истинный угол по (16)
+        captured, note = None, ""
+        if not hz.valid and frame.t - self._t_seen > self.cfg.recapture.after_s:
+            captured, note = self._recapture(nf, res)
+        if hz.valid or captured:
+            m = captured or hz
+            measured = res.angles + (m.d_phi, m.d_theta)          # истинный угол по (16)
+            before = self.bias
             for flt, z in zip(self.filters, res.ahrs - measured):  # z = b̂ − c − Δ
                 flt.correct(z)
             self._reset_reserve()
-            self._armed, self._t_horizon = self.cfg.reserve.limit_ahrs_s > 0, frame.t
+            self._armed, self._t_horizon, self._t_seen = self.cfg.reserve.limit_ahrs_s > 0, frame.t, frame.t
+            self._candidates = []
             res.status = HORIZON
-            res.set_measurement(hz)
+            res.set_measurement(m)
+            if captured:
+                # этот кадр построен по прежнему b̂ и на горизонт не выведен, исправится следующий
+                res.status = AHRS_ONLY
+                res.reason = "горизонт захвачен повторно, b̂ со следующего кадра исправлено на ({:+.2f}°, {:+.2f}°)".format(
+                    *np.degrees(self.bias - before))
         elif self._armed and self._prev is not None:
             e = refine_by_ecc(nf, self._prev, self.K, self.cfg.reserve.min_cc, np.arctan(self.delta_z / self.K[1, 1]))
             res.set_measurement(e)
             if e.valid:
                 # ECC сравнил кадры, построенные с разными поправками a; разность известна точно
                 self._c = self._c + (e.d_phi, e.d_theta) + (a - self._prev_a)
-                res.status, res.reason = ECC, hz.reason
+                res.status, res.reason = ECC, hz.reason + note
             else:
                 self._disarm(f"сбой ECC: {e.reason}")
-                res.status, res.reason = AHRS_ONLY, f"{hz.reason}; {e.reason}"
+                res.status, res.reason = AHRS_ONLY, f"{hz.reason}; {e.reason}{note}"
         else:
             res.status = AHRS_ONLY
             why = self._why_off if limit > 0 else "предел 0 с"
-            res.reason = f"{hz.reason}; резерв ECC выключен: {why}"
+            res.reason = f"{hz.reason}; резерв ECC выключен: {why}{note}"
         res.bias = self.bias
         self._prev, self._prev_a = nf, a
         return res

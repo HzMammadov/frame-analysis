@@ -22,10 +22,11 @@ def _frame(spec: SequenceSpec, index: int):
     return render_frame(spec, index)
 
 
-def frames(spec: SequenceSpec) -> list:
-    """Кадры последовательности. Кадры с одинаковой дымкой общие для разных тестов."""
+def frames(spec: SequenceSpec, indices=None) -> list:
+    """Кадры последовательности (все или с номерами indices). Одинаковые кадры общие для разных тестов."""
     plain = SequenceSpec(width=spec.width, height=spec.height, fps=spec.fps, wave_gain=spec.wave_gain)
-    return [_frame(replace(plain, base_fog=round(spec.fog_at(i / spec.fps), 6)), i) for i in range(spec.n_frames)]
+    return [_frame(replace(plain, base_fog=round(spec.fog_at(i / spec.fps), 6)), i)
+            for i in (range(spec.n_frames) if indices is None else indices)]
 
 
 def lost_part(results) -> list:

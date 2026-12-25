@@ -71,6 +71,14 @@ class ReserveConfig:
 
 
 @dataclass
+class RecaptureConfig:
+    """Повторный захват горизонта, ушедшего из строба (режим с AHRS)."""
+    after_s: float = 2.0                 # сколько секунд горизонта нет в стробе до поиска по всему кадру
+    frames: int = 3                      # сколько кадров подряд должны дать согласованную линию
+    tol_px: float = 2.0                  # разброс линии на краях кадра, px кадра (от f не зависит)
+
+
+@dataclass
 class ImageOnlyConfig:
     max_interval_s: float = 0.5          # при большем интервале горизонт ищется по всему кадру
     extrapolate: bool = True             # прогноз по двум предыдущим кадрам, иначе — углы предыдущего
@@ -85,6 +93,7 @@ class Config:
     filter: FilterConfig = field(default_factory=FilterConfig)
     horizon: HorizonConfig = field(default_factory=HorizonConfig)
     reserve: ReserveConfig = field(default_factory=ReserveConfig)
+    recapture: RecaptureConfig = field(default_factory=RecaptureConfig)
     image_only: ImageOnlyConfig = field(default_factory=ImageOnlyConfig)
 
     def validate(self) -> "Config":
@@ -103,6 +112,9 @@ class Config:
         need(min(f.sigma_phi_deg, f.sigma_theta_deg, f.p0_deg) > 0, "filter: sigma_*_deg и p0_deg должны быть больше 0")
         need(h.band_px > 0, "horizon.band_px должно быть больше 0")
         need(min(r.limit_ahrs_s, r.limit_image_s) >= 0, "reserve: limit_ahrs_s и limit_image_s не могут быть отрицательными")
+        rc = self.recapture
+        need(rc.after_s >= 0 and rc.frames >= 1 and rc.tol_px > 0,
+             "recapture: after_s >= 0, frames >= 1 и tol_px > 0")
         need(i.max_interval_s > 0 and i.max_iter >= 1, "image_only: max_interval_s > 0 и max_iter >= 1")
         return self
 

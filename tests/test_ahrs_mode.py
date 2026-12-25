@@ -184,3 +184,42 @@ def test_variance_grows_over_the_whole_gap():
     est.filters[0].correct = lambda z: 0.0                   # смотрим только на прогноз
     est.process(fr[16])
     assert est.filters[0].P == pytest.approx(p + est.filters[0].q * 1.1)
+
+
+# --- повторный захват горизонта ---
+
+def test_strobe_widens_with_filter_uncertainty():
+    """Строб Δ_z + 3√P: к запасу по дифференту добавляется запас на крен у края кадра."""
+    est = AhrsEstimator(BASE.K, config(BASE), ahrs_source(BASE))
+    for f in est.filters:
+        f.P = d(0.5) ** 2
+    extra = est._strobe(BASE.width) - est.delta_z
+    assert extra == pytest.approx((BASE.K[1, 1] + 0.5 * BASE.width) * np.tan(d(1.5)))
+
+
+def test_fast_drift_in_long_fog_is_recaptured():
+    """Уход 0.2°/с, дымка 10 с: смещение ушло из строба на ~2°, горизонт возвращается за несколько кадров."""
+    spec = replace(BASE, duration_s=13.0, fog_interval=(1.5, 11.5), drift_deg_per_s=0.2)
+    est = AhrsEstimator(spec.K, config(spec), ahrs_source(spec))
+    # в глубине дымки хватает каждого пятого кадра: фильтр зависит от времени, а не от числа кадров
+    pick = [i for i in range(spec.n_frames) if i < 30 or i >= 105 or i % 5 == 0]
+    res = [est.process(f) for f in frames(spec, pick)]
+    assert order(res) == ["horizon", "ahrs_only", "horizon"]
+    before = _check_fog(spec, [r for r in res if "захвачен" not in r.reason])
+    captured = next(r for r in res if "захвачен повторно" in r.reason)
+    drifted = np.degrees(captured.bias - before.bias)
+    assert np.all(drifted > np.degrees(np.arctan(est.delta_z / spec.K[1, 1])))         # строба не хватило бы
+    # первые два подтверждения — на двух предыдущих кадрах, дальше сразу horizon
+    k = res.index(captured)
+    assert [f"подтверждение {n} из 3" in r.reason for n, r in zip((1, 2), res[k - 2:k])] == [True, True]
+    assert res[k + 1].status == "horizon" and captured.t < 11.6
+    assert np.abs(errors_deg(spec, res[k + 1:k + 6])).max() < 0.3
+
+
+def test_horizon_outside_first_strobe_is_captured():
+    """Ошибка установки 9° больше начального строба: горизонт находится через 2 с, а не никогда."""
+    spec = replace(BASE, duration_s=3.0, bias_pitch_deg=9.0)
+    res, est = run(spec)
+    assert order(res) == ["ahrs_only", "horizon"]
+    assert next(r.t for r in res if r.status == "horizon") == pytest.approx(2.4)       # 2 с + 3 кадра
+    assert np.degrees(est.bias[1]) == pytest.approx(9.0, abs=2 * MEAN_TOL)

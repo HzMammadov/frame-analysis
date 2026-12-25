@@ -15,7 +15,16 @@ class BiasFilter:
 
     def __init__(self, q: float, r: float, p0: float, b0: float = 0.0):
         self.q, self.r = q, r
-        self.b, self.P = b0, p0
+        self.b, self.P, self.p0 = b0, p0, p0
+
+    @property
+    def sigma(self) -> float:
+        """√P — неопределённость b̂, рад."""
+        return self.P ** 0.5
+
+    def restart(self) -> None:
+        """P = P₀: прежняя оценка смещения неверна, следующее измерение её почти заменит."""
+        self.P = self.p0
 
     def predict(self, dt: float) -> None:
         """(17). P⁻ = P + q·Δt; b̂ не меняется. dt — время с прошлого прогноза, с."""
